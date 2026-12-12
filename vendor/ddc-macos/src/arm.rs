@@ -63,8 +63,12 @@ pub(crate) fn get_display_av_service(display: CGDisplay) -> Result<(IOAVService,
     if display.is_builtin() {
         return Err(ServiceNotFound);
     }
+    let display_infos = unsafe { CoreDisplay_DisplayCreateInfoDictionary(display.id) };
+    if display_infos.is_null() {
+        return Err(ServiceNotFound);
+    }
     let display_infos: CFDictionary<CFString, CFType> =
-        unsafe { CFDictionary::wrap_under_create_rule(CoreDisplay_DisplayCreateInfoDictionary(display.id)) };
+        unsafe { CFDictionary::wrap_under_create_rule(display_infos) };
     let location = display_infos
         .find(CFString::from_static_string("IODisplayLocation"))
         .ok_or(DisplayLocationNotFound)?
@@ -119,9 +123,10 @@ fn i2c_address(service: IoObject) -> u16 {
             return I2C_ADDRESS_DDC_CI;
         }
     }
+    let parent = IoObject::from(parent);
     let class_ref = unsafe {
         IORegistryEntryCreateCFProperty(
-            parent,
+            (&parent).into(),
             CFString::from_static_string("EPICProviderClass").as_concrete_TypeRef(),
             kCFAllocatorDefault,
             kIORegistryIterateRecursively,

@@ -12,6 +12,8 @@ Copyright and MIT license are retained in LICENSE.
   supported reply transaction type is found.
 - Honor Intel's returned reply length and reject oversized or truncated packets
   before decoding their headers.
+- Guard null CoreDisplay dictionaries when displays disappear during hotplug,
+  and release the registry parent acquired while selecting an ARM I2C address.
 
 The transport uses private CoreDisplay / IOAVService APIs and is therefore
 subject to macOS changes. It enumerates active displays; mirrored secondary

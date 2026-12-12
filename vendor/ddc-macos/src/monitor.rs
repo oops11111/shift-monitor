@@ -89,8 +89,12 @@ impl Monitor {
 
     /// Product name for this [Monitor], if available
     pub fn product_name(&self) -> Option<String> {
+        let info = unsafe { CoreDisplay_DisplayCreateInfoDictionary(self.monitor.id) };
+        if info.is_null() {
+            return None;
+        }
         let info: CFDictionary<CFString, CFType> =
-            unsafe { CFDictionary::wrap_under_create_rule(CoreDisplay_DisplayCreateInfoDictionary(self.monitor.id)) };
+            unsafe { CFDictionary::wrap_under_create_rule(info) };
 
         let display_product_name_key = CFString::from_static_string("DisplayProductName");
         let display_product_names_dict = info.find(&display_product_name_key)?.downcast::<CFDictionary>()?;
@@ -102,8 +106,12 @@ impl Monitor {
 
     /// Returns Extended display identification data (EDID) for this [Monitor] as raw bytes data
     pub fn edid(&self) -> Option<Vec<u8>> {
+        let info = unsafe { CoreDisplay_DisplayCreateInfoDictionary(self.monitor.id) };
+        if info.is_null() {
+            return None;
+        }
         let info: CFDictionary<CFString, CFType> =
-            unsafe { CFDictionary::wrap_under_create_rule(CoreDisplay_DisplayCreateInfoDictionary(self.monitor.id)) };
+            unsafe { CFDictionary::wrap_under_create_rule(info) };
         let display_product_name_key = CFString::from_static_string("IODisplayEDIDOriginal");
         let edid_data = info.find(&display_product_name_key)?.downcast::<CFData>()?;
         Some(edid_data.bytes().into())

@@ -26,6 +26,9 @@ fn translate(error: Error) -> DdcError {
     match error {
         Error::ServiceNotFound | Error::DisplayLocationNotFound => DdcError::NotSupported,
         Error::Ddc(ErrorCode::InvalidChecksum) => DdcError::Checksum,
+        Error::Ddc(ErrorCode::Invalid(message)) if message == "Unsupported VCP code" => {
+            DdcError::NotSupported
+        }
         // kIOReturnTimeout / kIOReturnUnsupported / kIOReturnNoDevice.
         Error::Io(code) if code as u32 == 0xe000_02d6 => DdcError::Timeout,
         Error::Io(code) if matches!(code as u32, 0xe000_02c7 | 0xe000_02c0) => {
@@ -173,5 +176,21 @@ mod tests {
             translate(Error::Io(0xe000_02c7u32 as i32)),
             DdcError::NotSupported
         );
+    }
+
+    #[test]
+    fn maps_monitor_unsupported_status_without_hiding_other_protocol_errors() {
+        assert_eq!(
+            translate(Error::Ddc(ErrorCode::Invalid(
+                "Unsupported VCP code".into()
+            ))),
+            DdcError::NotSupported
+        );
+        assert!(matches!(
+            translate(Error::Ddc(ErrorCode::Invalid(
+                "other protocol error".into()
+            ))),
+            DdcError::Platform(_)
+        ));
     }
 }
