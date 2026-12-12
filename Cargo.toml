@@ -1,0 +1,23 @@
+[package]
+name = "shift-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Switch monitor input sources over DDC/CI from the command line (tray UI and hotkeys planned)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["ddc", "monitor", "input-source", "vcp", "mccs"]
+categories = ["command-line-utilities", "hardware-support"]
+
+[[bin]]
+name = "shift-monitor"
+path = "src/main.rs"
+
+# No external dependencies on purpose: Windows APIs are declared by hand in
+# src/platform/windows.rs, and the CLI parser is std-only.
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
