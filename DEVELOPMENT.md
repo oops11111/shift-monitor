@@ -41,3 +41,15 @@ Acceptance source: README milestones M3, M4, M5 and the user's request to implem
 - Physical monitor: `S19B150`, `SAM-08A2-C400`; enumeration works but input read reports DDC/CI unsupported (exit 2).
 - Initial CI passed Windows, macOS ARM and Ubuntu; obsolete `macos-13` job remained queued.
 - macOS hardware is not available on the local Windows machine.
+
+## Implementation evidence
+
+- M3 backend: `2a4d036`; subsequent transport ownership/hotplug fixes: `883e169`, `d8d51c3`.
+- M4/M5 desktop/configuration: `b1dec60`; autostart argument validation: `4f499a1`.
+- Local Windows formatting, strict Clippy, 27 unit tests and 4 process-level integration tests passed.
+- Windows release build passed; release `--list --json` preserved the existing schema and detected the Samsung monitor. `--autostart status` returned `disabled`.
+- Resident process startup passed without stderr. A second instance using the same configuration was rejected with exit 1. Only the smoke-test process was stopped afterward.
+- Available computer-use tooling exposes normal windows but not the system tray/taskbar, so menu clicking, notifications and graceful quit remain manual desktop checks.
+- Isolated macOS backend Clippy checks passed for both `aarch64-apple-darwin` and `x86_64-apple-darwin`; complete native builds/tests are tracked by [PR #1](https://github.com/oops11111/shift-monitor/pull/1).
+- Linux all-target cross-Clippy passed after excluding native-only action code from unsupported targets.
+- Hardware acceptance is pending: no macOS device is available, and the local monitor's DDC/CI input control is unavailable. Autostart registration was not changed during development.
