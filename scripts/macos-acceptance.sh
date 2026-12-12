@@ -1,5 +1,6 @@
 #!/bin/bash
-# Read-only device probes. No input changes, tray launch or autostart changes.
+# Read-only device probes. No input writes or autostart changes. Cargo's native
+# acceptance test briefly creates a tray with mock displays, then quits it.
 set -u
 set -o pipefail
 umask 077

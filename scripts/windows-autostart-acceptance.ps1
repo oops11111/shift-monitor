@@ -78,10 +78,20 @@ try {
     if ((Invoke-StartupCommand 'status') -ne 'disabled') { throw 'Disable status mismatch' }
     $testPassed = $true
 } finally {
+    $processCleanupError = $null
     if ($null -ne $testProcess) {
-        $testProcess.Refresh()
-        if (!$testProcess.HasExited) { Stop-Process -Id $testProcess.Id }
-        $testProcess.Dispose()
+        try {
+            $testProcess.Refresh()
+            if (!$testProcess.HasExited) {
+                Stop-Process -Id $testProcess.Id -ErrorAction SilentlyContinue
+                if (!$testProcess.WaitForExit(5000)) { throw 'Resident test process did not stop' }
+            }
+        } catch {
+            # Process cleanup must never prevent restoring the original Run value.
+            $processCleanupError = $_.Exception.Message
+        } finally {
+            $testProcess.Dispose()
+        }
     }
     [Environment]::SetEnvironmentVariable('SHIFT_MONITOR_CONFIG', $previousConfig, 'Process')
     $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath, $true)
@@ -100,6 +110,7 @@ try {
     if (($before | ConvertTo-Json -Depth 8 -Compress) -cne ($after | ConvertTo-Json -Depth 8 -Compress)) {
         throw 'Startup snapshot mismatch after restoration; inspect before.json and after.json'
     }
+    if ($null -ne $processCleanupError) { throw $processCleanupError }
 }
 if ($testPassed) {
     Write-Output 'PASS: current-user enable/status/registered-command launch/disable; all four registry snapshots restored.'

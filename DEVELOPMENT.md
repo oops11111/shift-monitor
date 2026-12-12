@@ -52,7 +52,7 @@ Acceptance source: README milestones M3, M4, M5 and the user's request to implem
 - Available computer-use tooling exposes normal windows but not the system tray/taskbar, so menu clicking, notifications and graceful quit remain manual desktop checks.
 - Isolated macOS backend Clippy checks passed for both `aarch64-apple-darwin` and `x86_64-apple-darwin`; complete native builds/tests are tracked by [PR #1](https://github.com/oops11111/shift-monitor/pull/1).
 - Linux all-target cross-Clippy passed after excluding native-only action code from unsupported targets.
-- Hardware acceptance is pending: no macOS device is available, and the local monitor's DDC/CI input control is unavailable. Autostart registration was not changed during development.
+- At the initial implementation handoff, hardware acceptance was pending and autostart registration had not been changed. Continued acceptance below records the later explicit, restored startup test.
 
 ## Continued acceptance (after the initial implementation)
 
@@ -63,6 +63,7 @@ The user requested completing the remaining work and confirmed that only Windows
 - [x] Fix Windows startup scope: registration/status/removal use only HKCU, never HKLM. Windows Startup Apps overrides are read-only.
 - [x] Explicit local Windows startup round trip: status `disabled` → enable → status `enabled` → registered-command resident launch → disable → status `disabled`. Before/after snapshots of this app's HKCU/HKLM Run and StartupApproved entries match. Original state restored, test process stopped. Evidence is in ignored `target/autostart-acceptance/`.
 - [x] Windows strict Clippy, 29 unit tests, 4 CLI process tests and main-thread native acceptance executable passed locally.
+- [x] Actual Windows global hotkey registration, competing-manager conflict rejection, unregister/takeover and resource-release/re-registration passed for spare Ctrl+Alt+F24. This does not simulate a physical keypress.
 - [x] Supply read-only macOS evidence script and [manual device checklist](docs/MACOS-ACCEPTANCE.md), with non-macOS host guard and syntax validation.
 - [ ] Re-run four-platform native CI after adding the acceptance harness (tracked on PR #1).
 - [ ] Physical Windows tray clicks, shortcut press and visible notification: isolated resident process offered to the user for manual verification; pending results.

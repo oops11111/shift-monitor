@@ -24,8 +24,10 @@ bash scripts/macos-acceptance.sh 1 2
 The script runs formatting, Clippy, tests, release build, `--version`, `--list`,
 `--list --json` and `--display SELECTOR --get`. It writes private evidence to a
 new temporary directory and prints its location. It uses an isolated config
-path, changes no monitor input, starts no tray process, and changes no login
-items. Cargo creates build/cache files. Each command has separate stdout/stderr
+path, changes no monitor input and changes no login items. Cargo's native
+acceptance test briefly creates a tray with mock displays, exercises application
+events and exits; it does not launch the production tray or send hardware writes.
+Cargo creates build/cache files. Each command has separate stdout/stderr
 files and its original exit code in `results.tsv`; selector mappings are in
 `selectors.tsv`. Metadata records commit, dirty state, toolchain, OS, process
 architecture and Rosetta status. Review paths and device identifiers before
