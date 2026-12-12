@@ -75,7 +75,7 @@ unsafe fn get_supported_transaction_type() -> Option<u32> {
             &mut service_properties,
             kCFAllocatorDefault as _,
             0,
-        ) == kIOReturnSuccess
+        ) == kIOReturnSuccess && !service_properties.is_null()
         {
             let info = CFDictionary::<CFString, CFType>::wrap_under_create_rule(service_properties as _);
             let transaction_types = info.find(&transaction_types_key)?.downcast::<CFNumber>()?.to_i64()?;

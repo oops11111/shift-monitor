@@ -25,6 +25,9 @@ impl IoObject {
                 kCFAllocatorDefault as _,
                 0
             ));
+            if props.is_null() {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "registry properties unavailable"));
+            }
             Ok(CFMutableDictionary::wrap_under_create_rule(props as _).to_immutable())
         }
     }
@@ -65,6 +68,9 @@ impl IoIterator {
     }
 
     fn matching_services(dict: CFMutableDictionaryRef) -> Result<Self, std::io::Error> {
+        if dict.is_null() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "service matching dictionary unavailable"));
+        }
         let mut iter: io_iterator_t = 0;
         unsafe {
             kern_try!(IOServiceGetMatchingServices(kIOMasterPortDefault, dict as _, &mut iter));
@@ -76,8 +82,12 @@ impl IoIterator {
         let mut iter: io_iterator_t = 0;
         unsafe {
             let root = IORegistryGetRootEntry(kIOMainPortDefault);
+            if root == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "registry root unavailable"));
+            }
+            let root = IoObject::from(root);
             kern_try!(IORegistryEntryCreateIterator(
-                root,
+                (&root).into(),
                 kIOServicePlane,
                 kIORegistryIterateRecursively,
                 &mut iter

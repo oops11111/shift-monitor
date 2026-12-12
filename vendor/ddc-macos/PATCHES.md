@@ -14,6 +14,8 @@ Copyright and MIT license are retained in LICENSE.
   before decoding their headers.
 - Guard null CoreDisplay dictionaries when displays disappear during hotplug,
   and release the registry parent acquired while selecting an ARM I2C address.
+- Release the registry root after creating its iterator (including error paths),
+  and reject null registry property/matching dictionaries before wrapping them.
 
 The transport uses private CoreDisplay / IOAVService APIs and is therefore
 subject to macOS changes. It enumerates active displays; mirrored secondary
