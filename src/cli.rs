@@ -138,6 +138,11 @@ pub fn run(args: &[String]) -> i32 {
             eprintln!("error: {} needs exactly one value", args[0]);
             return 3;
         }
+        if args[0] == "--autostart" && !matches!(args[1].as_str(), "enable" | "disable" | "status")
+        {
+            eprintln!("error: --autostart expects enable, disable or status");
+            return 3;
+        }
         Some(match args[0].as_str() {
             "--config-import" => crate::config::import(std::path::Path::new(&args[1])),
             "--config-export" => crate::config::export(std::path::Path::new(&args[1])),

@@ -143,4 +143,25 @@ mod tests {
         assert!(apply_binding(&mock, &action).is_err());
         assert!(mock.written.lock().unwrap().is_empty());
     }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn validates_native_shortcuts_without_registering_them() {
+        let mut config = crate::config::Config {
+            hotkeys: vec![binding()],
+            ..Default::default()
+        };
+        assert!(validate_shortcuts(&config).is_ok());
+        config.hotkeys[0].shortcut = "Control+DefinitelyNotAKey".into();
+        assert!(validate_shortcuts(&config)
+            .unwrap_err()
+            .contains("invalid hotkey"));
+        config.hotkeys[0].shortcut = "Ctrl+Alt+KeyM".into();
+        let mut duplicate = binding();
+        duplicate.shortcut = "Control+Alt+KeyM".into();
+        config.hotkeys.push(duplicate);
+        assert!(validate_shortcuts(&config)
+            .unwrap_err()
+            .contains("duplicate hotkey"));
+    }
 }

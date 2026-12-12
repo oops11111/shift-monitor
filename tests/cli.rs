@@ -100,3 +100,19 @@ fn missing_configuration_exports_defaults_without_creating_user_config() {
     assert_eq!(defaults["aliases"], serde_json::json!([]));
     assert_eq!(defaults["hotkeys"], serde_json::json!([]));
 }
+
+#[test]
+fn invalid_autostart_actions_are_argument_errors_without_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("settings").join("config.json");
+    for args in [
+        vec!["--autostart", "invalid"],
+        vec!["--autostart"],
+        vec!["--autostart", "enable", "extra"],
+    ] {
+        let output = run(&config, &args);
+        assert_eq!(output.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--autostart"));
+        assert!(!config.parent().unwrap().exists());
+    }
+}
