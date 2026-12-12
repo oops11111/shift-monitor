@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "notifications": true,
+  "aliases": [
+    {
+      "display": "DEL-1234-5678",
+      "input": "hdmi1",
+      "name": "Work laptop"
+    },
+    {
+      "display": "DEL-1234-5678",
+      "input": "dp1",
+      "name": "Desktop PC"
+    }
+  ],
+  "hotkeys": [
+    {
+      "shortcut": "Control+Alt+KeyM",
+      "display": "DEL-1234-5678",
+      "toggle": ["hdmi1", "dp1"]
+    }
+  ]
+}

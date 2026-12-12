@@ -7,13 +7,13 @@ Switch your monitor's input source (HDMI / DisplayPort / USB-C) from software in
 
 | Milestone | Scope | State |
 |---|---|---|
-| M1 | `ddc` core: trait, VCP table, Capabilities parser, EDID parser | done (needs first compile) |
-| M2 | Windows backend (dxva2) + CLI | done (needs first compile) |
-| M3 | macOS (Apple Silicon + Intel) | planned |
-| M4 | Tray / menu bar, notifications, aliases | planned |
-| M5 | Global hotkeys, autostart, config import/export | planned |
+| M1 | `ddc` core: trait, VCP table, Capabilities parser, EDID parser | implemented; unit tested |
+| M2 | Windows backend (dxva2) + CLI | compiled and tested; DDC hardware support varies |
+| M3 | macOS (Apple Silicon + Intel) | implementation in review; hardware acceptance pending |
+| M4 | Tray / menu bar, notifications, aliases | implementation in review |
+| M5 | Global hotkeys, autostart, config import/export | implementation in review |
 
-On macOS and Linux the binary currently builds but reports the platform as not implemented.
+Windows uses the Monitor Configuration API (`dxva2`). macOS uses IOKit on Intel and IOAVService on Apple Silicon through a locally patched `ddc-macos` transport. Linux builds the CLI/configuration tools but monitor control and desktop mode are unsupported.
 
 ## CLI
 
@@ -23,11 +23,41 @@ shift-monitor --display <N|ID> --get
 shift-monitor --display <N|ID> --input <0xNN|name>     # e.g. 0x11, hdmi1, dp1, usbc
 shift-monitor --display <N|ID> --toggle <A,B>          # e.g. 0x11,0x0F
 shift-monitor --version
+shift-monitor --tray                             # also the default with no arguments
+shift-monitor --config-path
+shift-monitor --config-export settings.json
+shift-monitor --config-import settings.json
+shift-monitor --autostart enable                  # opt in; uses this executable's location
+shift-monitor --autostart status
+shift-monitor --autostart disable
 ```
 
 Exit codes: 0 ok, 1 internal error, 2 DDC/CI unsupported, 3 bad arguments, 4 display not found, 5 timeout.
 
 If a monitor does not respond, check that DDC/CI is enabled in its OSD menu and that the cable/dock passes DDC through (DisplayLink docks usually do not).
+
+## Desktop and configuration / 桌面与配置
+
+Run `shift-monitor --tray` to show a Windows tray icon or macOS menu bar icon. Its menu lists displays and their advertised input sources, marks the current input when readable, and provides refresh and quit actions. Display operations run on a background worker. Displays are refreshed periodically; unavailable capabilities do not prevent using explicitly configured input aliases.
+
+Export a starting configuration, edit it, then import it:
+
+```text
+shift-monitor --config-export settings.json
+shift-monitor --config-import settings.json
+```
+
+See [config.example.json](config.example.json). Replace `DEL-1234-5678` with the stable ID printed by `--list`; configuration rejects numeric display indexes because monitor ordering can change. Aliases label tray inputs and JSON listing entries. A hotkey may set one `input` or `toggle` between two inputs. Shortcut syntax uses names such as `Control+Alt+KeyM`; registration failures (for example, shortcuts used by another app) are reported at startup.
+
+`--config-path` prints the default per-user location. Set `SHIFT_MONITOR_CONFIG` to an explicit JSON file for portable setups or isolated tests. Configuration import validates before replacing the saved file. Restart desktop mode after changing settings. Hotkeys are active only while desktop mode is running. Notifications can be disabled with `"notifications": false`; OS notification settings may also suppress them.
+
+Autostart is off by default and changes only through `--autostart enable` / `disable`. Put the executable in its final location before enabling it; if you move it, disable and enable autostart again. Autostart uses the normal per-user configuration; a temporary shell environment override is not installed as a persistent setting.
+
+## Platform verification / 平台验证
+
+macOS uses private Apple CoreDisplay/IOAVService interfaces, so compatibility can change with macOS releases and connection type. Only active external displays with an accessible DDC service are enumerated; built-in panels and mirrored secondary displays may be absent. Intel and ARM builds in CI do not establish real-device compatibility. See [DEVELOPMENT.md](DEVELOPMENT.md) for acceptance gates and recorded evidence, and [vendor/ddc-macos/PATCHES.md](vendor/ddc-macos/PATCHES.md) for transport fixes and attribution.
+
+The local Windows test monitor (`S19B150`) enumerates successfully but reports DDC/CI unsupported for input reads. Actual switching cannot be verified on that device until the monitor/link exposes DDC/CI.
 
 ## Build
 
@@ -36,7 +66,7 @@ cargo build --release
 cargo test
 ```
 
-No external crates are required.
+Rust stable is required. Native desktop dependencies are enabled only on Windows and macOS; macOS builds require Xcode Command Line Tools and the system frameworks. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before submitting changes.
 
 ## License
 
