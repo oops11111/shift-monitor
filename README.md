@@ -51,13 +51,15 @@ See [config.example.json](config.example.json). Replace `DEL-1234-5678` with the
 
 `--config-path` prints the default per-user location. Set `SHIFT_MONITOR_CONFIG` to an explicit JSON file for portable setups or isolated tests. Configuration import validates before replacing the saved file. Restart desktop mode after changing settings. Hotkeys are active only while desktop mode is running. Notifications can be disabled with `"notifications": false`; OS notification settings may also suppress them.
 
-Autostart is off by default and changes only through `--autostart enable` / `disable`. Put the executable in its final location before enabling it; if you move it, disable and enable autostart again. Autostart uses the normal per-user configuration; a temporary shell environment override is not installed as a persistent setting.
+Autostart is off by default and changes only through `--autostart enable` / `disable`. On Windows registration is strictly in the current user's Run key; system-wide entries and Windows Startup Apps overrides are never changed. If Windows Startup Apps has disabled the app, registration alone does not override that decision. Put the executable in its final location before enabling it; if you move it, disable and enable autostart again. Autostart uses the normal per-user configuration; a temporary shell environment override is not installed as a persistent setting.
 
 ## Platform verification / 平台验证
 
 macOS uses private Apple CoreDisplay/IOAVService interfaces, so compatibility can change with macOS releases and connection type. Only active external displays with an accessible DDC service are enumerated; built-in panels and mirrored secondary displays may be absent. Intel and ARM builds in CI do not establish real-device compatibility. See [DEVELOPMENT.md](DEVELOPMENT.md) for acceptance gates and recorded evidence, and [vendor/ddc-macos/PATCHES.md](vendor/ddc-macos/PATCHES.md) for transport fixes and attribution.
 
 The local Windows test monitor (`S19B150`) enumerates successfully but reports DDC/CI unsupported for input reads. Actual switching cannot be verified on that device until the monitor/link exposes DDC/CI.
+
+`cargo test` includes native menu and event-loop lifecycle acceptance on Windows/macOS using a mock display controller; it does not send monitor input commands. For real macOS device evidence use [the macOS acceptance checklist](docs/MACOS-ACCEPTANCE.md) and `bash scripts/macos-acceptance.sh`. It is read-only by default. On Windows, `scripts/windows-autostart-acceptance.ps1` is an explicit opt-in registration test: it temporarily changes only this app's current-user Run value, launches the validated command and restores the original value. It checks that machine-wide entries and Windows Startup Apps overrides remain unchanged. Neither automated test proves a physical mouse click, notification visibility, actual sign-in launch or hardware input switching.
 
 ## Build
 

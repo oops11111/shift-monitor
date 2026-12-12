@@ -23,7 +23,7 @@ Acceptance source: README milestones M3, M4, M5 and the user's request to implem
 - Scope: global shortcuts, opt-in per-user autostart, versioned configuration import/export with validation. Never enable autostart just by launching or testing the app.
 - Dependencies: M4 event loop/configuration; resolve actions by stable display ID where possible.
 - Deliverables: shortcuts and cleanup, platform startup integration, configuration commands and example.
-- Verification: meaningful configuration/action tests, invalid/duplicate input rejection, import/export round trip in temporary directories, no local startup changes during automated tests.
+- Verification: meaningful configuration/action tests, invalid/duplicate input rejection and import/export round trips in temporary directories. Regular Cargo tests do not change startup registration. Explicit opt-in startup acceptance snapshots and restores this app's current-user Run entry while checking system entries and startup overrides remain unchanged.
 
 ## Integration and acceptance
 
@@ -53,3 +53,19 @@ Acceptance source: README milestones M3, M4, M5 and the user's request to implem
 - Isolated macOS backend Clippy checks passed for both `aarch64-apple-darwin` and `x86_64-apple-darwin`; complete native builds/tests are tracked by [PR #1](https://github.com/oops11111/shift-monitor/pull/1).
 - Linux all-target cross-Clippy passed after excluding native-only action code from unsupported targets.
 - Hardware acceptance is pending: no macOS device is available, and the local monitor's DDC/CI input control is unavailable. Autostart registration was not changed during development.
+
+## Continued acceptance (after the initial implementation)
+
+The user requested completing the remaining work and confirmed that only Windows is available; no Mac testing device or remote test entry is available.
+
+- [x] Native menu API acceptance: advertised inputs, current marker, alias fallback, stable-ID action mapping, other-display isolation and disabled unavailable states.
+- [x] Real resident tray/event-loop startup, Refresh dispatch, disconnected-display error recovery, Quit dispatch and worker/controller cleanup. Test display controllers never send hardware writes. A watchdog makes hangs fail.
+- [x] Fix Windows startup scope: registration/status/removal use only HKCU, never HKLM. Windows Startup Apps overrides are read-only.
+- [x] Explicit local Windows startup round trip: status `disabled` → enable → status `enabled` → registered-command resident launch → disable → status `disabled`. Before/after snapshots of this app's HKCU/HKLM Run and StartupApproved entries match. Original state restored, test process stopped. Evidence is in ignored `target/autostart-acceptance/`.
+- [x] Windows strict Clippy, 29 unit tests, 4 CLI process tests and main-thread native acceptance executable passed locally.
+- [x] Supply read-only macOS evidence script and [manual device checklist](docs/MACOS-ACCEPTANCE.md), with non-macOS host guard and syntax validation.
+- [ ] Re-run four-platform native CI after adding the acceptance harness (tracked on PR #1).
+- [ ] Physical Windows tray clicks, shortcut press and visible notification: isolated resident process offered to the user for manual verification; pending results.
+- [ ] Actual Windows sign-in/reboot launch. Registration and its command were tested; no sign-out/reboot performed.
+- [ ] Actual display input switching on a DDC/CI-capable monitor with a known return path. Current monitor reports unsupported; no speculative switching performed.
+- [ ] Intel and Apple Silicon macOS real monitor, menu bar, hotkey, notification and autostart acceptance. Blocked by unavailable Mac hardware, not satisfied by CI or mock tests.
