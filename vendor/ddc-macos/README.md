@@ -1,6 +1,6 @@
-[![build-badge][]][build] 
-[![cargo-badge][]][cargo] 
-[![docs-badge][]][docs] 
+[![build-badge][]][build]
+[![cargo-badge][]][cargo]
+[![docs-badge][]][docs]
 [![license-badge][]][license]
 
 # ddc-macos
@@ -21,7 +21,7 @@ See the [documentation][docs] for up to date information.
 The code in this crate is heavily inspired by the excellent work done by [ddcctl](https://github.com/kfix/ddcctl) and
 [ExternalDisplayBrightness](https://github.com/fnesveda/ExternalDisplayBrightness) projects authors.
 
-[build]: https://github.com/haimgel/ddc-macos-rs/actions?query=workflow%3Abuild  
+[build]: https://github.com/haimgel/ddc-macos-rs/actions?query=workflow%3Abuild
 [build-badge]: https://github.com/haimgel/ddc-macos-rs/workflows/build/badge.svg?style=flat-square
 [cargo]: https://crates.io/crates/ddc-macos
 [cargo-badge]: https://img.shields.io/crates/v/ddc-macos.svg?style=flat-square
