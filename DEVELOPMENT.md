@@ -65,7 +65,7 @@ The user requested completing the remaining work and confirmed that only Windows
 - [x] Windows strict Clippy, 29 unit tests, 4 CLI process tests and main-thread native acceptance executable passed locally.
 - [x] Actual Windows global hotkey registration, competing-manager conflict rejection, unregister/takeover and resource-release/re-registration passed for spare Ctrl+Alt+F24. This does not simulate a physical keypress.
 - [x] Supply read-only macOS evidence script and [manual device checklist](docs/MACOS-ACCEPTANCE.md), with non-macOS host guard and syntax validation.
-- [ ] Re-run four-platform native CI after adding the acceptance harness (tracked on PR #1).
+- [x] Four-platform native CI after adding the acceptance harness and OS hotkey tests: [run 48952673644](https://github.com/oops11111/shift-monitor/actions/runs/48952673644), commit `53209e3`. Windows, ARM macOS, Intel macOS and Linux formatting, strict Clippy, tests and release builds passed. Linux explicitly skips native desktop acceptance.
 - [ ] Physical Windows tray clicks, shortcut press and visible notification: isolated resident process offered to the user for manual verification; pending results.
 - [ ] Actual Windows sign-in/reboot launch. Registration and its command were tested; no sign-out/reboot performed.
 - [ ] Actual display input switching on a DDC/CI-capable monitor with a known return path. Current monitor reports unsupported; no speculative switching performed.
