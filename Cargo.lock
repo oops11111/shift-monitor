@@ -1822,6 +1822,7 @@ dependencies = [
  "tao",
  "tempfile",
  "tray-icon",
+ "windows-registry",
 ]
 
 [[package]]

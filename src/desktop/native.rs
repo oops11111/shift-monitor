@@ -19,6 +19,14 @@ use tray_icon::{
     Icon, TrayIconBuilder,
 };
 
+#[cfg(windows)]
+#[path = "autostart_windows.rs"]
+mod autostart_windows;
+
+#[cfg(windows)]
+pub use autostart_windows::autostart;
+
+#[cfg(target_os = "macos")]
 pub fn autostart(action: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_str().ok_or("executable path is not UTF-8")?;
@@ -161,6 +169,19 @@ pub fn run() -> Result<(), String> {
     instance_lock.try_lock().map_err(|e| {
         format!("another tray instance is running, or the lock is unavailable: {e}")
     })?;
+    let result = run_resident(config, platform::make_controller, |_, _, _, _| {});
+    drop(instance_lock);
+    result
+}
+
+// Dependency injection keeps native lifecycle acceptance independent of physical monitors.
+fn run_resident(
+    config: Config,
+    make_controller: impl FnOnce() -> Box<dyn crate::ddc::controller::DisplayController>
+        + Send
+        + 'static,
+    mut on_refreshed: impl FnMut(bool, MenuId, MenuId, tao::event_loop::EventLoopProxy<UiEvent>),
+) -> Result<(), String> {
     // Parse before starting the event loop so bad configuration fails without a resident process.
     let mut parsed = Vec::new();
     let mut ids = std::collections::HashSet::new();
@@ -201,7 +222,7 @@ pub fn run() -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(1);
     let notifications = config.notifications;
     let worker = std::thread::spawn(move || {
-        let ctrl = platform::make_controller();
+        let ctrl = make_controller();
         while let Ok(job) = rx.recv() {
             match job {
                 Job::Stop => break,
@@ -251,6 +272,7 @@ pub fn run() -> Result<(), String> {
     let mut last_refresh = Instant::now();
     use tao::platform::run_return::EventLoopExtRunReturn;
     let mut failure = None;
+    let ready_proxy = event_loop.create_proxy();
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
         match event {
@@ -303,6 +325,7 @@ pub fn run() -> Result<(), String> {
             Event::UserEvent(UiEvent::Monitors(result)) => {
                 busy = false;
                 last_refresh = Instant::now();
+                let refreshed = result.is_ok();
                 match result.and_then(|monitors| build_menu(&monitors, &config)) {
                     Ok((new_menu, new_actions, new_refresh, new_quit)) => {
                         if let Some(tray) = &tray {
@@ -320,6 +343,12 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                on_refreshed(
+                    refreshed,
+                    refresh.id().clone(),
+                    quit.id().clone(),
+                    ready_proxy.clone(),
+                );
             }
             Event::UserEvent(UiEvent::Done(result)) => {
                 if let Err(e) = result {
@@ -348,10 +377,181 @@ pub fn run() -> Result<(), String> {
     let _ = manager.unregister_all(&registered);
     let _ = tx.send(Job::Stop);
     let _ = worker.join();
-    drop(instance_lock);
     if let Some(error) = failure {
         Err(error)
     } else {
         Ok(())
     }
+}
+
+/// Called only by the main-thread native acceptance test executable.
+#[cfg(test)]
+#[allow(dead_code)] // Invoked by the separate main-thread acceptance harness.
+pub(super) fn acceptance() {
+    use crate::{
+        config::Alias,
+        ddc::{
+            capabilities::Capabilities,
+            controller::{DisplayController, DisplayId},
+            error::DdcError,
+        },
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let display = Display {
+        id: DisplayId("TEST-1234-5678".into()),
+        name: "Native acceptance monitor".into(),
+        index: 9,
+    };
+    let config = Config {
+        aliases: vec![
+            Alias {
+                display: display.id.0.to_lowercase(),
+                input: "0x11".into(),
+                name: "Work laptop".into(),
+            },
+            Alias {
+                display: display.id.0.clone(),
+                input: "dp1".into(),
+                name: "Desktop".into(),
+            },
+            Alias {
+                display: "OTHER-0000-0000".into(),
+                input: "hdmi2".into(),
+                name: "Other display".into(),
+            },
+        ],
+        notifications: false,
+        ..Config::default()
+    };
+    let (menu, actions, refresh, quit) = build_menu(
+        &[Monitor {
+            display: display.clone(),
+            current: Some(0x11),
+            inputs: vec![0x11, 0x12],
+        }],
+        &config,
+    )
+    .unwrap();
+    let items = menu.items();
+    let submenu = items[0].as_submenu().expect("monitor submenu");
+    assert!(submenu.text().contains("TEST-1234-5678"));
+    let children = submenu.items();
+    assert_eq!(children.len(), 3, "advertised inputs plus one alias fallback, without duplicate aliases or other-display inputs");
+    let labels: Vec<_> = children
+        .iter()
+        .map(|item| item.as_menuitem().unwrap().text())
+        .collect();
+    assert_eq!(labels, ["✓ Work laptop", "HDMI-2 (0x12)", "Desktop"]);
+    for (item, input) in children.iter().zip(["0x11", "0x12", "0x0F"]) {
+        let item = item.as_menuitem().unwrap();
+        assert!(item.is_enabled());
+        let binding = actions.get(item.id()).expect("visible item dispatches");
+        assert_eq!(
+            binding.display, display.id.0,
+            "persistent stable ID, never transient index 9"
+        );
+        assert_eq!(binding.input.as_deref(), Some(input));
+        assert!(binding.toggle.is_none());
+    }
+    assert_eq!(items[2].as_menuitem().unwrap().id(), refresh.id());
+    assert_eq!(items[3].as_menuitem().unwrap().id(), quit.id());
+    assert_ne!(refresh.id(), quit.id());
+    assert!(!actions.contains_key(refresh.id()));
+    assert!(!actions.contains_key(quit.id()));
+
+    let (empty, actions, _, _) = build_menu(&[], &Config::default()).unwrap();
+    let empty_items = empty.items();
+    let placeholder = empty_items[0].as_menuitem().unwrap();
+    assert_eq!(placeholder.text(), "No displays found");
+    assert!(!placeholder.is_enabled());
+    assert!(actions.is_empty());
+    let (unknown, actions, _, _) = build_menu(
+        &[Monitor {
+            display,
+            current: None,
+            inputs: vec![],
+        }],
+        &Config::default(),
+    )
+    .unwrap();
+    let unknown_items = unknown.items();
+    let unknown_inputs = unknown_items[0].as_submenu().unwrap().items();
+    assert!(!unknown_inputs[0].as_menuitem().unwrap().is_enabled());
+    assert!(
+        actions.is_empty(),
+        "capability failure must not invent writable inputs"
+    );
+    drop((menu, empty, unknown));
+    println!("native acceptance: native menu labels, current marker, advertised/alias inputs, IDs and unavailable states passed");
+
+    struct Mock {
+        enumerations: Arc<AtomicUsize>,
+        dropped: Arc<AtomicBool>,
+    }
+    impl Drop for Mock {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+    impl DisplayController for Mock {
+        fn enumerate(&self) -> Result<Vec<Display>, DdcError> {
+            if self.enumerations.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(vec![])
+            } else {
+                Err(DdcError::Platform(
+                    "acceptance: display disconnected during refresh".into(),
+                ))
+            }
+        }
+        fn capabilities(&self, _: &DisplayId) -> Result<Capabilities, DdcError> {
+            Err(DdcError::NotSupported)
+        }
+        fn get_input(&self, _: &DisplayId) -> Result<u8, DdcError> {
+            Err(DdcError::NotSupported)
+        }
+        fn set_input(&self, _: &DisplayId, _: u8) -> Result<(), DdcError> {
+            panic!("native lifecycle acceptance must never write monitor inputs")
+        }
+    }
+    let enumerations = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let worker_enumerations = enumerations.clone();
+    let worker_dropped = dropped.clone();
+    let mut refreshes = 0;
+    run_resident(
+        Config {
+            notifications: false,
+            ..Config::default()
+        },
+        move || {
+            Box::new(Mock {
+                enumerations: worker_enumerations,
+                dropped: worker_dropped,
+            })
+        },
+        |refreshed, refresh, quit, proxy| {
+            refreshes += 1;
+            assert_eq!(
+                refreshed,
+                refreshes == 1,
+                "failed refresh preserves a live application and Quit action"
+            );
+            // Application events exercise the same dispatch as native callbacks; no OS input synthesis.
+            let id = if refreshes == 1 { refresh } else { quit };
+            assert!(proxy.send_event(UiEvent::Menu(MenuEvent { id })).is_ok());
+        },
+    )
+    .expect("resident application loop exits cleanly through its Quit action");
+    assert_eq!(refreshes, 2);
+    assert_eq!(
+        enumerations.load(Ordering::SeqCst),
+        2,
+        "Refresh menu action reached DDC worker"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "Quit joined worker and released controller"
+    );
+    println!("native acceptance: real tray/event-loop startup, Refresh failure recovery, application Quit dispatch and worker cleanup passed; physical menu clicking was not tested");
 }

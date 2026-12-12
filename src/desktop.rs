@@ -30,9 +30,16 @@ pub fn apply_binding(ctrl: &dyn DisplayController, binding: &Binding) -> Result<
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+#[path = "desktop/native.rs"]
 mod native;
 #[cfg(any(windows, target_os = "macos"))]
 pub use native::{autostart, run};
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[allow(dead_code)] // Invoked by the separate main-thread acceptance harness.
+pub(crate) fn native_acceptance() {
+    native::acceptance();
+}
 
 pub fn validate_shortcuts(config: &crate::config::Config) -> Result<(), String> {
     #[cfg(any(windows, target_os = "macos"))]
