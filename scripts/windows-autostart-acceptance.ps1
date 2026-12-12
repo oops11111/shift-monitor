@@ -46,7 +46,8 @@ function Invoke-StartupCommand($action) {
 
 $before = Read-Snapshot
 $before | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'before.json')
-$previousConfig = [Environment]::GetEnvironmentVariable('SHIFT_MONITOR_CONFIG', 'Process')
+$previousConfigExists = Test-Path Env:SHIFT_MONITOR_CONFIG
+$previousConfig = if ($previousConfigExists) { (Get-Item Env:SHIFT_MONITOR_CONFIG).Value } else { $null }
 $testProcess = $null
 $testPassed = $false
 try {
@@ -93,7 +94,11 @@ try {
             $testProcess.Dispose()
         }
     }
-    [Environment]::SetEnvironmentVariable('SHIFT_MONITOR_CONFIG', $previousConfig, 'Process')
+    if ($previousConfigExists) {
+        Set-Item Env:SHIFT_MONITOR_CONFIG -Value $previousConfig
+    } else {
+        Remove-Item Env:SHIFT_MONITOR_CONFIG -ErrorAction SilentlyContinue
+    }
     $runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath, $true)
     try {
         if ($before.UserRun.Exists) {
@@ -111,6 +116,12 @@ try {
         throw 'Startup snapshot mismatch after restoration; inspect before.json and after.json'
     }
     if ($null -ne $processCleanupError) { throw $processCleanupError }
+    if ((Test-Path Env:SHIFT_MONITOR_CONFIG) -ne $previousConfigExists) {
+        throw 'Configuration environment override existence was not restored'
+    }
+    if ($previousConfigExists -and (Get-Item Env:SHIFT_MONITOR_CONFIG).Value -cne $previousConfig) {
+        throw 'Configuration environment override value was not restored'
+    }
 }
 if ($testPassed) {
     Write-Output 'PASS: current-user enable/status/registered-command launch/disable; all four registry snapshots restored.'
