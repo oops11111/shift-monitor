@@ -1,8 +1,12 @@
 //! Desktop resident application. All monitor I/O runs on a bounded worker queue.
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::config::Binding;
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::ddc::controller::{resolve_display, DisplayController};
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::ddc::vcp;
 
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn apply_binding(ctrl: &dyn DisplayController, binding: &Binding) -> Result<String, String> {
     let displays = ctrl.enumerate().map_err(|e| e.to_string())?;
     let display = resolve_display(&displays, &binding.display)
