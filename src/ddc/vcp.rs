@@ -1,6 +1,7 @@
 //! VCP feature codes and the MCCS input-source value table.
 
 pub const VCP_INPUT_SOURCE: u8 = 0x60;
+#[allow(dead_code)] // Native APIs request capabilities without a VCP constant.
 pub const VCP_CAPABILITIES: u8 = 0xF3;
 
 const INPUTS: &[(u8, &str)] = &[

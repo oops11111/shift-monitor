@@ -14,6 +14,11 @@ USAGE:
   shift-monitor --display <N|ID> --input <0xNN|name>
   shift-monitor --display <N|ID> --toggle <A,B>
   shift-monitor --version
+  shift-monitor --tray
+  shift-monitor --config-path
+  shift-monitor --config-import <file>
+  shift-monitor --config-export <file>
+  shift-monitor --autostart <enable|disable|status>
 
 EXAMPLES:
   shift-monitor --list
@@ -119,10 +124,36 @@ impl From<DdcError> for Failure {
 
 /// Runs the CLI and returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
-    if args.is_empty() {
-        // The tray UI arrives in M4; until then, show the usage.
-        println!("{USAGE}");
-        return 0;
+    let desktop_result = if args.is_empty() || args == ["--tray"] {
+        Some(crate::desktop::run())
+    } else if args == ["--config-path"] {
+        Some(crate::config::path().map(|path| println!("{}", path.display())))
+    } else if args.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "--config-import" | "--config-export" | "--autostart"
+        )
+    }) {
+        if args.len() != 2 {
+            eprintln!("error: {} needs exactly one value", args[0]);
+            return 3;
+        }
+        Some(match args[0].as_str() {
+            "--config-import" => crate::config::import(std::path::Path::new(&args[1])),
+            "--config-export" => crate::config::export(std::path::Path::new(&args[1])),
+            _ => crate::desktop::autostart(&args[1]),
+        })
+    } else {
+        None
+    };
+    if let Some(result) = desktop_result {
+        return match result {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
     }
     let command = match parse(args) {
         Ok(c) => c,
@@ -196,6 +227,7 @@ struct Row {
 }
 
 fn list(ctrl: &dyn DisplayController, json: bool) -> Result<(), Failure> {
+    let config = crate::config::load().map_err(|msg| Failure { code: 1, msg })?;
     let displays = ctrl.enumerate()?;
     let rows: Vec<Row> = displays
         .iter()
@@ -211,7 +243,7 @@ fn list(ctrl: &dyn DisplayController, json: bool) -> Result<(), Failure> {
         })
         .collect();
     if json {
-        println!("{}", list_json(&rows));
+        println!("{}", list_json_with_config(&rows, &config));
     } else if rows.is_empty() {
         println!("no external displays found");
     } else {
@@ -224,7 +256,16 @@ fn list(ctrl: &dyn DisplayController, json: bool) -> Result<(), Failure> {
             if r.inputs.is_empty() {
                 println!("   inputs:  unknown (capabilities unavailable)");
             } else {
-                let names: Vec<String> = r.inputs.iter().map(|&v| describe_input(v)).collect();
+                let names: Vec<String> = r
+                    .inputs
+                    .iter()
+                    .map(|&v| {
+                        config
+                            .alias(&r.id, v)
+                            .map(|alias| format!("{alias} ({})", describe_input(v)))
+                            .unwrap_or_else(|| describe_input(v))
+                    })
+                    .collect();
                 println!("   inputs:  {}", names.join(", "));
             }
         }
@@ -250,7 +291,12 @@ fn json_str(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn list_json(rows: &[Row]) -> String {
+    list_json_with_config(rows, &crate::config::Config::default())
+}
+
+fn list_json_with_config(rows: &[Row], config: &crate::config::Config) -> String {
     let displays: Vec<String> = rows
         .iter()
         .map(|r| {
@@ -266,9 +312,13 @@ fn list_json(rows: &[Row]) -> String {
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("Input {}", format_value(v)));
                     format!(
-                        "{{\"value\":{},\"name\":{},\"alias\":null}}",
+                        "{{\"value\":{},\"name\":{},\"alias\":{}}}",
                         json_str(&format_value(v)),
-                        json_str(&name)
+                        json_str(&name),
+                        config
+                            .alias(&r.id, v)
+                            .map(json_str)
+                            .unwrap_or_else(|| "null".into())
                     )
                 })
                 .collect();

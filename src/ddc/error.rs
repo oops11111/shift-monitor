@@ -5,6 +5,8 @@ pub enum DdcError {
     /// DDC/CI is disabled on the monitor, or the link does not pass it through.
     NotSupported,
     Timeout,
+    // Windows APIs do not expose protocol-level checksum errors.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Checksum,
     NoDevice,
     Platform(String),
