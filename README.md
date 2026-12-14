@@ -9,9 +9,9 @@ Switch your monitor's input source (HDMI / DisplayPort / USB-C) from software in
 |---|---|---|
 | M1 | `ddc` core: trait, VCP table, Capabilities parser, EDID parser | implemented; unit tested |
 | M2 | Windows backend (dxva2) + CLI | compiled and tested; DDC hardware support varies |
-| M3 | macOS (Apple Silicon + Intel) | implementation in review; hardware acceptance pending |
-| M4 | Tray / menu bar, notifications, aliases | implementation in review |
-| M5 | Global hotkeys, autostart, config import/export | implementation in review |
+| M3 | macOS (Apple Silicon + Intel) | implemented, hardware acceptance pending |
+| M4 | Tray / menu bar, notifications, aliases | implemented |
+| M5 | Global hotkeys, autostart, config import/export | implemented |
 
 Windows uses the Monitor Configuration API (`dxva2`). macOS uses IOKit on Intel and IOAVService on Apple Silicon through a locally patched `ddc-macos` transport. Linux builds the CLI/configuration tools but monitor control and desktop mode are unsupported.
 
@@ -19,9 +19,9 @@ Windows uses the Monitor Configuration API (`dxva2`). macOS uses IOKit on Intel 
 
 ```
 shift-monitor --list [--json]
-shift-monitor --display <N|ID> --get
-shift-monitor --display <N|ID> --input <0xNN|name>     # e.g. 0x11, hdmi1, dp1, usbc
-shift-monitor --display <N|ID> --toggle <A,B>          # e.g. 0x11,0x0F
+shift-monitor --display <N|ID> --get [--raw]
+shift-monitor --display <N|ID> --input <0xNN|0xNNNN|name> [--no-verify]
+shift-monitor --display <N|ID> --toggle <A,B> [--no-verify]
 shift-monitor --version
 shift-monitor --tray                             # also the default with no arguments
 shift-monitor --config-path
@@ -32,15 +32,21 @@ shift-monitor --autostart status
 shift-monitor --autostart disable
 ```
 
-Exit codes: 0 ok, 1 internal error, 2 DDC/CI unsupported, 3 bad arguments, 4 display not found, 5 timeout.
+Exit codes: 0 ok, 1 error or unconfirmed change, 2 DDC/CI unsupported, 3 bad arguments, 4 display not found, 5 timeout.
 
-The app reads the input back before reporting success. If the display reports another input or communication stops after an acknowledged write, the command returns exit 1 with an unconfirmed-change message. Check the monitor's on-screen menu before retrying, since a real switch can interrupt the control connection. The backend can retry transport errors. Once a write is acknowledged, verification only reads the display.
+Input values can be named (`hdmi1`, `dp1`), decimal (0–65535) or hexadecimal (one to four digits after `0x`). Use the value reported by your monitor. `--get --raw` prints both bytes, for example `0x000F`. The default output and JSON retain `0x0F` for byte values and print four digits for larger values. Comparisons, aliases and toggles use both bytes.
+
+The app sends one write and verifies it with up to four individual reads on the same handle. A matching value confirms the change. If the display keeps reporting another input or the link disappears, the command prints a warning and exits with code 1. A real switch can interrupt the control link. Check the monitor before trying again.
+
+Use `--no-verify` on `--input` or `--toggle` to skip readback. Exit 0 in this mode means the write was acknowledged. Hardware write errors still propagate. A toggle requires one initial input query to choose its target. For desktop mode set `"verify_input": false` in the configuration to skip verification. Older configurations default to verification enabled.
+
+`--get --raw` 以四位十六进制显示原始输入值。`--no-verify` 仅跳过写入后的回读，退出码 0 只表示写入请求已被接受。托盘与快捷键默认验证，可在配置中设置 `"verify_input": false`。
 
 If a monitor does not respond, check that DDC/CI is enabled in its OSD menu and that the cable/dock passes DDC through (DisplayLink docks usually do not).
 
 ## Desktop and configuration / 桌面与配置
 
-Run `shift-monitor --tray` to show a Windows tray icon or macOS menu bar icon. Its menu lists displays and their advertised input sources, marks the current input when readable, and provides refresh and quit actions. Display operations run on a background worker. Displays are refreshed periodically; unavailable capabilities do not prevent using explicitly configured input aliases.
+Run `shift-monitor --tray` to show a Windows tray icon or macOS menu bar icon. Its menu lists displays and their advertised input sources, marks the current input when readable, and provides refresh and quit actions. Display operations run on a background worker. Every 30 seconds the worker checks connected displays and current inputs. It caches successfully queried input lists by display ID until disconnection. Use **Refresh displays** to re-read capabilities. A failed query keeps the last successful list and reports the problem in the tooltip. A switch updates the menu from the result without a second query. Explicit aliases remain available even when capabilities are unavailable.
 
 Export a starting configuration, edit it, then import it:
 

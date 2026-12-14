@@ -1,6 +1,9 @@
 use crate::{
     config::{self, Binding, Config},
-    ddc::{controller::Display, vcp},
+    ddc::{
+        controller::{Display, DisplayController, DisplayId},
+        vcp,
+    },
     platform,
 };
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -58,19 +61,114 @@ pub fn autostart(action: &str) -> Result<(), String> {
 #[derive(Clone)]
 struct Monitor {
     display: Display,
-    current: Option<u8>,
-    inputs: Vec<u8>,
+    current: Option<u16>,
+    inputs: Vec<u16>,
 }
+#[derive(Clone, Copy)]
+enum Refresh {
+    Manual,
+    Periodic,
+}
+
+struct Snapshot {
+    monitors: Vec<Monitor>,
+    warning: Option<String>,
+}
+
+#[derive(Default)]
+struct DisplayCache {
+    inputs: HashMap<DisplayId, Vec<u16>>,
+    monitors: Vec<Monitor>,
+}
+
+impl DisplayCache {
+    fn refresh(&mut self, ctrl: &dyn DisplayController, mode: Refresh) -> Result<Snapshot, String> {
+        let displays = ctrl.enumerate().map_err(|e| e.to_string())?;
+        self.inputs
+            .retain(|id, _| displays.iter().any(|d| d.id == *id));
+        let mut warning = None;
+        self.monitors.clear();
+        for display in displays {
+            let mut report = |action: &str, error: crate::ddc::error::DdcError| {
+                let detail = format!("{} {action}: {error}", display.name);
+                eprintln!("{detail}");
+                warning.get_or_insert(detail);
+            };
+            let current = ctrl
+                .get_input(&display.id)
+                .map_err(|e| report("input", e))
+                .ok();
+            if matches!(mode, Refresh::Manual) || !self.inputs.contains_key(&display.id) {
+                match ctrl.capabilities(&display.id) {
+                    Ok(caps) => {
+                        self.inputs
+                            .insert(display.id.clone(), caps.input_sources().to_vec());
+                    }
+                    Err(e) => report("capabilities", e),
+                }
+            }
+            let inputs = self.inputs.get(&display.id).cloned().unwrap_or_default();
+            self.monitors.push(Monitor {
+                display,
+                current,
+                inputs,
+            });
+        }
+        Ok(Snapshot {
+            monitors: self.monitors.clone(),
+            warning,
+        })
+    }
+
+    // Avoid a second DDC read immediately after verification (or --no-verify).
+    fn after_change(&mut self, binding: &Binding, change: super::Change) -> Snapshot {
+        if let Some(monitor) = self
+            .monitors
+            .iter_mut()
+            .find(|m| m.display.id.0.eq_ignore_ascii_case(&binding.display))
+        {
+            monitor.current = change.current;
+        }
+        Snapshot {
+            monitors: self.monitors.clone(),
+            warning: change.notice.then_some(change.message),
+        }
+    }
+}
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const TITLE: &str = "Shift Monitor";
+
+#[derive(Default)]
+struct Tooltip {
+    warning: Option<String>,
+    shown: String,
+}
+
+impl Tooltip {
+    fn update(&mut self, busy: bool) -> Option<&str> {
+        let next = if busy {
+            "Shift Monitor — working…"
+        } else {
+            self.warning.as_deref().unwrap_or(TITLE)
+        };
+        if next == self.shown {
+            return None;
+        }
+        self.shown = next.to_owned();
+        Some(&self.shown)
+    }
+}
+
 enum Job {
-    Refresh,
+    Refresh(Refresh),
     Switch(Binding),
     Stop,
 }
 enum UiEvent {
     Menu(MenuEvent),
     Hotkey(GlobalHotKeyEvent),
-    Monitors(Result<Vec<Monitor>, String>),
-    Done(Result<String, String>),
+    Monitors(Result<Snapshot, String>),
 }
 
 fn build_menu(
@@ -221,36 +319,22 @@ fn run_resident(
     let proxy = event_loop.create_proxy();
     let (tx, rx) = mpsc::sync_channel(1);
     let notifications = config.notifications;
+    let verify = config.verify_input;
     let worker = std::thread::spawn(move || {
         let ctrl = make_controller();
+        let mut cache = DisplayCache::default();
         while let Ok(job) = rx.recv() {
             match job {
                 Job::Stop => break,
-                Job::Refresh => {
-                    let result = ctrl.enumerate().map_err(|e| e.to_string()).map(|displays| {
-                        displays
-                            .into_iter()
-                            .map(|display| {
-                                let current = ctrl.get_input(&display.id).ok();
-                                let inputs = ctrl
-                                    .capabilities(&display.id)
-                                    .map(|c| c.input_sources().to_vec())
-                                    .unwrap_or_default();
-                                Monitor {
-                                    display,
-                                    current,
-                                    inputs,
-                                }
-                            })
-                            .collect()
-                    });
+                Job::Refresh(mode) => {
+                    let result = cache.refresh(&*ctrl, mode);
                     let _ = proxy.send_event(UiEvent::Monitors(result));
                 }
                 Job::Switch(binding) => {
-                    let result = super::apply_binding(&*ctrl, &binding);
+                    let result = super::apply_binding(&*ctrl, &binding, verify);
                     if notifications {
                         let message = match &result {
-                            Ok(m) => m.clone(),
+                            Ok(change) => change.message.clone(),
                             Err(e) => format!("Input change: {e}"),
                         };
                         if let Err(e) = notify_rust::Notification::new()
@@ -261,7 +345,8 @@ fn run_resident(
                             eprintln!("notification unavailable: {e}");
                         }
                     }
-                    let _ = proxy.send_event(UiEvent::Done(result));
+                    let snapshot = result.map(|change| cache.after_change(&binding, change));
+                    let _ = proxy.send_event(UiEvent::Monitors(snapshot));
                 }
             }
         }
@@ -270,24 +355,27 @@ fn run_resident(
     let mut tray = None;
     let mut busy = false;
     let mut last_refresh = Instant::now();
+    let mut tooltip = Tooltip {
+        shown: TITLE.into(),
+        ..Default::default()
+    };
     use tao::platform::run_return::EventLoopExtRunReturn;
     let mut failure = None;
     let ready_proxy = event_loop.create_proxy();
     event_loop.run_return(|event, _, flow| {
-        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
         match event {
             Event::NewEvents(StartCause::Init) => {
                 match icon().and_then(|icon| {
                     TrayIconBuilder::new()
                         .with_menu(Box::new(menu.clone()))
                         .with_icon(icon)
-                        .with_tooltip("Shift Monitor")
+                        .with_tooltip(TITLE)
                         .build()
                         .map_err(|e| e.to_string())
                 }) {
                     Ok(value) => {
                         tray = Some(value);
-                        if tx.try_send(Job::Refresh).is_ok() {
+                        if tx.try_send(Job::Refresh(Refresh::Manual)).is_ok() {
                             busy = true;
                         }
                     }
@@ -302,7 +390,7 @@ fn run_resident(
                     *flow = ControlFlow::Exit;
                 } else if !busy {
                     let job = if event.id == refresh.id() {
-                        Some(Job::Refresh)
+                        Some(Job::Refresh(Refresh::Manual))
                     } else {
                         actions.get(&event.id).cloned().map(Job::Switch)
                     };
@@ -325,8 +413,12 @@ fn run_resident(
             Event::UserEvent(UiEvent::Monitors(result)) => {
                 busy = false;
                 last_refresh = Instant::now();
-                let refreshed = result.is_ok();
-                match result.and_then(|monitors| build_menu(&monitors, &config)) {
+                let updated = result.and_then(|snapshot| {
+                    tooltip.warning = snapshot.warning.map(|w| format!("{TITLE}: {w}"));
+                    build_menu(&snapshot.monitors, &config)
+                });
+                let refreshed = updated.is_ok();
+                match updated {
                     Ok((new_menu, new_actions, new_refresh, new_quit)) => {
                         if let Some(tray) = &tray {
                             tray.set_menu(Some(Box::new(new_menu.clone())));
@@ -337,10 +429,8 @@ fn run_resident(
                         quit = new_quit;
                     }
                     Err(e) => {
-                        eprintln!("refresh failed: {e}");
-                        if let Some(tray) = &tray {
-                            let _ = tray.set_tooltip(Some(format!("Shift Monitor: {e}")));
-                        }
+                        eprintln!("display operation failed: {e}");
+                        tooltip.warning = Some(format!("{TITLE}: {e}"));
                     }
                 }
                 on_refreshed(
@@ -350,25 +440,25 @@ fn run_resident(
                     ready_proxy.clone(),
                 );
             }
-            Event::UserEvent(UiEvent::Done(result)) => {
-                if let Err(e) = result {
-                    eprintln!("{e}");
+            Event::MainEventsCleared if !busy && last_refresh.elapsed() >= REFRESH_INTERVAL => {
+                busy = tx.try_send(Job::Refresh(Refresh::Periodic)).is_ok();
+                if !busy {
+                    last_refresh = Instant::now();
                 }
-                busy = tx.try_send(Job::Refresh).is_ok();
-            }
-            Event::MainEventsCleared
-                if !busy && last_refresh.elapsed() >= Duration::from_secs(30) =>
-            {
-                busy = tx.try_send(Job::Refresh).is_ok();
             }
             _ => {}
         }
-        if let Some(tray) = &tray {
-            let _ = tray.set_tooltip(Some(if busy {
-                "Shift Monitor — working…"
+        if !matches!(*flow, ControlFlow::ExitWithCode(_)) {
+            *flow = if busy {
+                ControlFlow::Wait
             } else {
-                "Shift Monitor"
-            }));
+                ControlFlow::WaitUntil(last_refresh + REFRESH_INTERVAL)
+            };
+        }
+        if let Some(tray) = &tray {
+            if let Some(text) = tooltip.update(busy) {
+                let _ = tray.set_tooltip(Some(text));
+            }
         }
     });
     tray.take();
@@ -507,10 +597,15 @@ pub(super) fn acceptance() {
         fn capabilities(&self, _: &DisplayId) -> Result<Capabilities, DdcError> {
             Err(DdcError::NotSupported)
         }
-        fn get_input(&self, _: &DisplayId) -> Result<u8, DdcError> {
+        fn get_input(&self, _: &DisplayId) -> Result<u16, DdcError> {
             Err(DdcError::NotSupported)
         }
-        fn set_input(&self, _: &DisplayId, _: u8) -> Result<(), DdcError> {
+        fn set_input(
+            &self,
+            _: &DisplayId,
+            _: u16,
+            _: bool,
+        ) -> Result<crate::ddc::controller::SwitchOutcome, DdcError> {
             panic!("native lifecycle acceptance must never write monitor inputs")
         }
     }
@@ -554,4 +649,117 @@ pub(super) fn acceptance() {
         "Quit joined worker and released controller"
     );
     println!("native acceptance: real tray/event-loop startup, Refresh failure recovery, application Quit dispatch and worker cleanup passed; physical menu clicking was not tested");
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use crate::ddc::{capabilities::Capabilities, controller::SwitchOutcome, error::DdcError};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Fake {
+        reads: Cell<usize>,
+        caps: Cell<usize>,
+        disconnected: Cell<bool>,
+        fail: Cell<bool>,
+    }
+    impl DisplayController for Fake {
+        fn enumerate(&self) -> Result<Vec<Display>, DdcError> {
+            if self.disconnected.get() {
+                return Ok(vec![]);
+            }
+            Ok(vec![Display {
+                id: DisplayId("FAKE".into()),
+                name: "Test".into(),
+                index: 1,
+            }])
+        }
+        fn capabilities(&self, _: &DisplayId) -> Result<Capabilities, DdcError> {
+            self.caps.set(self.caps.get() + 1);
+            if self.fail.get() {
+                return Err(DdcError::Timeout);
+            }
+            Ok(Capabilities::parse("(vcp(60(11 010F)))").unwrap())
+        }
+        fn get_input(&self, _: &DisplayId) -> Result<u16, DdcError> {
+            self.reads.set(self.reads.get() + 1);
+            if self.fail.get() {
+                return Err(DdcError::NoDevice);
+            }
+            Ok(0x11)
+        }
+        fn set_input(&self, _: &DisplayId, _: u16, _: bool) -> Result<SwitchOutcome, DdcError> {
+            panic!("refresh must not write")
+        }
+    }
+
+    #[test]
+    fn periodic_refresh_reuses_caps_and_evicts_disconnected_displays() {
+        let fake = Fake::default();
+        let mut cache = DisplayCache::default();
+        for mode in [Refresh::Manual, Refresh::Periodic] {
+            let snapshot = cache.refresh(&fake, mode).unwrap();
+            assert_eq!(snapshot.monitors[0].inputs, [17, 271]);
+        }
+        assert_eq!((fake.reads.get(), fake.caps.get()), (2, 1));
+        fake.fail.set(true);
+        let failed = cache.refresh(&fake, Refresh::Manual).unwrap();
+        assert!(failed.warning.is_some());
+        assert_eq!(failed.monitors[0].inputs, [17, 271]);
+        assert_eq!(failed.monitors[0].current, None);
+        assert_eq!(fake.caps.get(), 2);
+        fake.disconnected.set(true);
+        cache.refresh(&fake, Refresh::Periodic).unwrap();
+        assert!(cache.inputs.is_empty());
+        fake.disconnected.set(false);
+        cache.refresh(&fake, Refresh::Periodic).unwrap();
+        assert!(cache.inputs.is_empty());
+        fake.fail.set(false);
+        assert!(cache
+            .refresh(&fake, Refresh::Periodic)
+            .unwrap()
+            .warning
+            .is_none());
+        assert_eq!(fake.caps.get(), 4);
+    }
+
+    #[test]
+    fn change_uses_result_without_probing_again() {
+        let fake = Fake::default();
+        let mut cache = DisplayCache::default();
+        cache.refresh(&fake, Refresh::Manual).unwrap();
+        let binding = Binding {
+            display: "fake".into(),
+            shortcut: String::new(),
+            input: Some("0x010F".into()),
+            toggle: None,
+        };
+        for current in [Some(271), None] {
+            let snapshot = cache.after_change(
+                &binding,
+                crate::desktop::Change {
+                    message: "status".into(),
+                    notice: current.is_none(),
+                    current,
+                },
+            );
+            assert_eq!(snapshot.monitors[0].current, current);
+            assert_eq!(snapshot.warning.is_some(), current.is_none());
+        }
+        assert_eq!((fake.reads.get(), fake.caps.get()), (1, 1));
+    }
+
+    #[test]
+    fn tooltip_only_changes_on_transitions() {
+        let mut tip = Tooltip::default();
+        assert_eq!(tip.update(false), Some(TITLE));
+        assert!(tip.update(true).is_some());
+        tip.warning = Some("disconnected".into());
+        assert_eq!(tip.update(false), Some("disconnected"));
+        assert_eq!(tip.update(false), None);
+        tip.warning = None;
+        assert_eq!(tip.update(false), Some(TITLE));
+        assert_eq!(tip.update(false), None);
+    }
 }

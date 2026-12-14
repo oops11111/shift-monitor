@@ -4,7 +4,7 @@ pub const VCP_INPUT_SOURCE: u8 = 0x60;
 #[allow(dead_code)] // Native APIs request capabilities without a VCP constant.
 pub const VCP_CAPABILITIES: u8 = 0xF3;
 
-const INPUTS: &[(u8, &str)] = &[
+const INPUTS: &[(u16, &str)] = &[
     (0x01, "VGA-1"),
     (0x02, "VGA-2"),
     (0x03, "DVI-1"),
@@ -17,16 +17,20 @@ const INPUTS: &[(u8, &str)] = &[
     (0x1B, "USB-C"),
 ];
 
-pub fn input_name(value: u8) -> Option<&'static str> {
+pub fn input_name(value: u16) -> Option<&'static str> {
     INPUTS.iter().find(|(v, _)| *v == value).map(|(_, n)| *n)
 }
 
-/// `0x` followed by two upper-case hex digits.
-pub fn format_value(value: u8) -> String {
-    format!("0x{value:02X}")
+/// Keep legacy two-digit output for byte values. Show both bytes otherwise.
+pub fn format_value(value: u16) -> String {
+    if value <= 0xFF {
+        format!("0x{value:02X}")
+    } else {
+        format!("0x{value:04X}")
+    }
 }
 
-pub fn describe_input(value: u8) -> String {
+pub fn describe_input(value: u16) -> String {
     match input_name(value) {
         Some(name) => format!("{name} ({})", format_value(value)),
         None => format!("Input {}", format_value(value)),
@@ -34,12 +38,15 @@ pub fn describe_input(value: u8) -> String {
 }
 
 /// Parses `0x11`, `17`, or a name such as `hdmi1`, `HDMI-1`, `dp2`, `usbc`.
-pub fn parse_input(text: &str) -> Option<u8> {
+pub fn parse_input(text: &str) -> Option<u16> {
     let t = text.trim();
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return u8::from_str_radix(hex, 16).ok();
+        if hex.len() > 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        return u16::from_str_radix(hex, 16).ok();
     }
-    if let Ok(n) = t.parse::<u8>() {
+    if let Ok(n) = t.parse::<u16>() {
         return Some(n);
     }
     let norm: String = t
@@ -74,7 +81,20 @@ mod tests {
         assert_eq!(parse_input("dp 2"), Some(0x10));
         assert_eq!(parse_input("USB_C"), Some(0x1B));
         assert_eq!(parse_input("nonsense"), None);
-        assert_eq!(parse_input("0x1FF"), None);
+        for (s, v) in [
+            ("0x000F", 15),
+            ("0x010F", 271),
+            ("0x0F00", 3840),
+            ("65535", 65535),
+        ] {
+            assert_eq!(parse_input(s), Some(v));
+            assert_eq!(parse_input(&format_value(v)), Some(v));
+        }
+        for s in ["0x10000", "65536", "0x", "0x+F"] {
+            assert_eq!(parse_input(s), None);
+        }
+        assert_eq!(format_value(0x010F), "0x010F");
+        assert_eq!(input_name(0x010F), None);
     }
 
     #[test]

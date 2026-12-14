@@ -1,6 +1,6 @@
 //! Command-line interface (std-only argument parsing).
 
-use crate::ddc::controller::{resolve_display, set_input_verified, DisplayController, DisplayId};
+use crate::ddc::controller::{resolve_display, DisplayController, DisplayId, SwitchOutcome};
 use crate::ddc::error::DdcError;
 use crate::ddc::vcp::{self, describe_input, format_value, input_name};
 use crate::platform;
@@ -10,9 +10,9 @@ shift-monitor - switch monitor input sources over DDC/CI
 
 USAGE:
   shift-monitor --list [--json]
-  shift-monitor --display <N|ID> --get
-  shift-monitor --display <N|ID> --input <0xNN|name>
-  shift-monitor --display <N|ID> --toggle <A,B>
+  shift-monitor --display <N|ID> --get [--raw]
+  shift-monitor --display <N|ID> --input <0xNN|0xNNNN|name> [--no-verify]
+  shift-monitor --display <N|ID> --toggle <A,B> [--no-verify]
   shift-monitor --version
   shift-monitor --tray
   shift-monitor --config-path
@@ -27,15 +27,29 @@ EXAMPLES:
   shift-monitor --display DEL-A0B3-3F2C --toggle hdmi1,dp1
 
 EXIT CODES:
-  0 ok   1 internal error   2 DDC/CI unsupported
+  0 ok   1 error or unconfirmed change   2 DDC/CI unsupported
   3 bad arguments   4 display not found   5 timeout";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    List { json: bool },
-    Get { display: String },
-    Input { display: String, value: u8 },
-    Toggle { display: String, a: u8, b: u8 },
+    List {
+        json: bool,
+    },
+    Get {
+        display: String,
+        raw: bool,
+    },
+    Input {
+        display: String,
+        value: u16,
+        verify: bool,
+    },
+    Toggle {
+        display: String,
+        a: u16,
+        b: u16,
+        verify: bool,
+    },
     Version,
     Help,
 }
@@ -44,9 +58,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut list = false;
     let mut json = false;
     let mut get = false;
+    let mut verify = true;
+    let mut raw = false;
     let mut display: Option<String> = None;
-    let mut input: Option<u8> = None;
-    let mut toggle: Option<(u8, u8)> = None;
+    let mut input: Option<u16> = None;
+    let mut toggle: Option<(u16, u16)> = None;
 
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -56,6 +72,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--list" => list = true,
             "--json" => json = true,
             "--get" => get = true,
+            "--raw" => raw = true,
+            "--no-verify" => verify = false,
             "--display" => {
                 display = Some(it.next().ok_or("--display needs a value")?.clone());
             }
@@ -81,6 +99,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
 
     let actions = u8::from(get) + u8::from(input.is_some()) + u8::from(toggle.is_some());
+    if raw && !get {
+        return Err("--raw requires --get".into());
+    }
+    if !verify && input.is_none() && toggle.is_none() {
+        return Err("--no-verify requires --input or --toggle".into());
+    }
     if list {
         if actions > 0 || display.is_some() {
             return Err("--list cannot be combined with other actions".to_string());
@@ -98,24 +122,34 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
     let display = display.ok_or("--display is required for this action")?;
     if get {
-        Ok(Command::Get { display })
+        Ok(Command::Get { display, raw })
     } else if let Some(value) = input {
-        Ok(Command::Input { display, value })
+        Ok(Command::Input {
+            display,
+            value,
+            verify,
+        })
     } else if let Some((a, b)) = toggle {
-        Ok(Command::Toggle { display, a, b })
+        Ok(Command::Toggle {
+            display,
+            a,
+            b,
+            verify,
+        })
     } else {
         Err("no action given".to_string())
     }
 }
 
-struct Failure {
-    code: i32,
-    msg: String,
+#[derive(Debug)]
+enum Failure {
+    Error { code: i32, msg: String },
+    Unconfirmed(String),
 }
 
 impl From<DdcError> for Failure {
     fn from(e: DdcError) -> Failure {
-        Failure {
+        Failure::Error {
             code: e.exit_code(),
             msg: e.to_string(),
         }
@@ -180,9 +214,13 @@ pub fn run(args: &[String]) -> i32 {
             let controller = platform::make_controller();
             match execute(&*controller, other) {
                 Ok(()) => 0,
-                Err(f) => {
-                    eprintln!("error: {}", f.msg);
-                    f.code
+                Err(Failure::Error { code, msg }) => {
+                    eprintln!("error: {msg}");
+                    code
+                }
+                Err(Failure::Unconfirmed(msg)) => {
+                    eprintln!("warning: {msg}");
+                    1
                 }
             }
         }
@@ -193,31 +231,61 @@ fn find(ctrl: &dyn DisplayController, selector: &str) -> Result<DisplayId, Failu
     let displays = ctrl.enumerate()?;
     resolve_display(&displays, selector)
         .map(|d| d.id.clone())
-        .ok_or_else(|| Failure {
+        .ok_or_else(|| Failure::Error {
             code: 4,
             msg: format!("display not found: {selector}"),
         })
 }
 
+fn switch(
+    ctrl: &dyn DisplayController,
+    id: &DisplayId,
+    target: u16,
+    verify: bool,
+) -> Result<(), Failure> {
+    match ctrl.set_input(id, target, verify)? {
+        SwitchOutcome::Confirmed => Ok(()),
+        sent @ SwitchOutcome::Sent => {
+            eprintln!("{}", sent.message(target));
+            Ok(())
+        }
+        outcome @ SwitchOutcome::Unconfirmed { .. } => {
+            Err(Failure::Unconfirmed(outcome.message(target)))
+        }
+    }
+}
+
 fn execute(ctrl: &dyn DisplayController, command: Command) -> Result<(), Failure> {
     match command {
         Command::List { json } => list(ctrl, json),
-        Command::Get { display } => {
+        Command::Get { display, raw } => {
             let id = find(ctrl, &display)?;
-            println!("{}", format_value(ctrl.get_input(&id)?));
+            let current = ctrl.get_input(&id)?;
+            if raw {
+                println!("0x{current:04X}");
+            } else {
+                println!("{}", format_value(current));
+            }
             Ok(())
         }
-        Command::Input { display, value } => {
+        Command::Input {
+            display,
+            value,
+            verify,
+        } => {
             let id = find(ctrl, &display)?;
-            set_input_verified(ctrl, &id, value)?;
-            Ok(())
+            switch(ctrl, &id, value, verify)
         }
-        Command::Toggle { display, a, b } => {
+        Command::Toggle {
+            display,
+            a,
+            b,
+            verify,
+        } => {
             let id = find(ctrl, &display)?;
             let current = ctrl.get_input(&id)?;
             let target = if current == a { b } else { a };
-            set_input_verified(ctrl, &id, target)?;
-            Ok(())
+            switch(ctrl, &id, target, verify)
         }
         Command::Help | Command::Version => Ok(()),
     }
@@ -227,12 +295,12 @@ struct Row {
     index: usize,
     id: String,
     name: String,
-    current: Option<u8>,
-    inputs: Vec<u8>,
+    current: Option<u16>,
+    inputs: Vec<u16>,
 }
 
 fn list(ctrl: &dyn DisplayController, json: bool) -> Result<(), Failure> {
-    let config = crate::config::load().map_err(|msg| Failure { code: 1, msg })?;
+    let config = crate::config::load().map_err(|msg| Failure::Error { code: 1, msg })?;
     let displays = ctrl.enumerate()?;
     let rows: Vec<Row> = displays
         .iter()
@@ -363,13 +431,15 @@ mod tests {
             parse(&args(&["--display", "1", "--input", "0x11"])),
             Ok(Command::Input {
                 display: "1".into(),
-                value: 0x11
+                value: 0x11,
+                verify: true
             })
         );
         assert_eq!(
             parse(&args(&["--display", "2", "--get"])),
             Ok(Command::Get {
-                display: "2".into()
+                display: "2".into(),
+                raw: false
             })
         );
         assert_eq!(
@@ -377,9 +447,55 @@ mod tests {
             Ok(Command::Toggle {
                 display: "1".into(),
                 a: 0x11,
-                b: 0x0F
+                b: 0x0F,
+                verify: true
             })
         );
+    }
+
+    #[test]
+    fn parses_wide_inputs_and_limits_no_verify_to_writes() {
+        assert_eq!(
+            parse(&args(&["--display", "2", "--get", "--raw"])),
+            Ok(Command::Get {
+                display: "2".into(),
+                raw: true
+            })
+        );
+        assert!(parse(&args(&["--raw", "--display", "1", "--input", "dp1"])).is_err());
+        assert_eq!(
+            parse(&args(&[
+                "--display",
+                "1",
+                "--input",
+                "0x010F",
+                "--no-verify"
+            ])),
+            Ok(Command::Input {
+                display: "1".into(),
+                value: 271,
+                verify: false
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "--no-verify",
+                "--display",
+                "1",
+                "--toggle",
+                "0x0F00,dp1"
+            ])),
+            Ok(Command::Toggle {
+                display: "1".into(),
+                a: 3840,
+                b: 15,
+                verify: false
+            })
+        );
+        for action in ["--get", "--list"] {
+            assert!(parse(&args(&["--no-verify", action])).is_err());
+        }
+        assert!(parse(&args(&["--display", "1", "--input", "65536"])).is_err());
     }
 
     #[test]
@@ -401,13 +517,68 @@ mod tests {
     }
 
     #[test]
+    fn cli_switch_propagates_raw_value_and_verification_policy() {
+        use crate::ddc::controller::Display;
+        use std::cell::Cell;
+        struct Mock(Cell<usize>);
+        impl DisplayController for Mock {
+            fn enumerate(&self) -> Result<Vec<Display>, DdcError> {
+                Ok(vec![Display {
+                    id: DisplayId("TEST".into()),
+                    name: "Test".into(),
+                    index: 1,
+                }])
+            }
+            fn capabilities(
+                &self,
+                _: &DisplayId,
+            ) -> Result<crate::ddc::capabilities::Capabilities, DdcError> {
+                panic!()
+            }
+            fn get_input(&self, _: &DisplayId) -> Result<u16, DdcError> {
+                self.0.set(self.0.get() + 1);
+                Ok(0x010F)
+            }
+            fn set_input(
+                &self,
+                _: &DisplayId,
+                value: u16,
+                verify: bool,
+            ) -> Result<SwitchOutcome, DdcError> {
+                match (value, verify) {
+                    (0x0F00, false) => Ok(SwitchOutcome::Sent),
+                    (0x010F, true) => Ok(SwitchOutcome::Unconfirmed {
+                        last: None,
+                        error: Some(DdcError::NoDevice),
+                    }),
+                    (0x11, false) => Err(DdcError::Timeout),
+                    _ => panic!("unexpected target or readback mode"),
+                }
+            }
+        }
+        let ctrl = Mock(Cell::new(0));
+        let run = |a: &[&str]| execute(&ctrl, parse(&args(a)).unwrap());
+        run(&["--display", "1", "--input", "0x0F00", "--no-verify"]).unwrap();
+        assert_eq!(ctrl.0.get(), 0);
+        run(&["--display", "1", "--toggle", "0x010F,0x0F00", "--no-verify"]).unwrap();
+        assert_eq!(ctrl.0.get(), 1);
+        assert!(
+            matches!(run(&["--display","1","--input","0x010F"]), Err(Failure::Unconfirmed(msg)) if msg.contains("0x010F"))
+        );
+        assert!(matches!(
+            run(&["--display", "1", "--input", "hdmi1", "--no-verify"]),
+            Err(Failure::Error { code: 5, .. })
+        ));
+    }
+
+    #[test]
     fn json_output_shape() {
         let rows = vec![Row {
             index: 1,
             id: "DEL-A0B3-3F2C".into(),
             name: "DELL \"X\"".into(),
             current: Some(0x11),
-            inputs: vec![0x0F, 0x11, 0x99],
+            inputs: vec![0x0F, 0x11, 0x99, 0x010F],
         }];
         let json = list_json(&rows);
         assert!(json.starts_with("{\"schema\":1,\"displays\":[{\"index\":1,"));
@@ -415,5 +586,6 @@ mod tests {
         assert!(json.contains("\"current\":\"0x11\""));
         assert!(json.contains("{\"value\":\"0x0F\",\"name\":\"DisplayPort-1\",\"alias\":null}"));
         assert!(json.contains("\"name\":\"Input 0x99\""));
+        assert!(json.contains("\"value\":\"0x010F\""));
     }
 }

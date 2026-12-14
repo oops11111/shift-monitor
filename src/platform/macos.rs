@@ -9,7 +9,9 @@ use ddc::{commands::CapabilitiesRequest, Ddc, DdcCommand, DdcHost, ErrorCode};
 use ddc_macos::{Error, Monitor};
 
 use crate::ddc::capabilities::Capabilities;
-use crate::ddc::controller::{unique_id, Display, DisplayController, DisplayId};
+use crate::ddc::controller::{
+    unique_id, Display, DisplayController, DisplayId, InputChannel, SwitchOutcome,
+};
 use crate::ddc::edid::{fold_hash, Edid};
 use crate::ddc::error::DdcError;
 use crate::ddc::retry;
@@ -31,9 +33,8 @@ fn translate(error: Error) -> DdcError {
         }
         // kIOReturnTimeout / kIOReturnUnsupported / kIOReturnNoDevice.
         Error::Io(code) if code as u32 == 0xe000_02d6 => DdcError::Timeout,
-        Error::Io(code) if matches!(code as u32, 0xe000_02c7 | 0xe000_02c0) => {
-            DdcError::NotSupported
-        }
+        Error::Io(code) if code as u32 == 0xe000_02c0 => DdcError::NoDevice,
+        Error::Io(code) if code as u32 == 0xe000_02c7 => DdcError::NotSupported,
         other => DdcError::Platform(format!("macOS DDC/CI: {other}")),
     }
 }
@@ -133,27 +134,31 @@ impl DisplayController for MacosController {
         })
     }
 
-    fn get_input(&self, id: &DisplayId) -> Result<u8, DdcError> {
-        with_monitor(id, |monitor| {
-            retry(|| {
-                monitor.sleep();
-                monitor
-                    .get_vcp_feature(VCP_INPUT_SOURCE)
-                    .map(|value| value.value() as u8)
-                    .map_err(translate)
-            })
-        })
+    fn get_input(&self, id: &DisplayId) -> Result<u16, DdcError> {
+        with_monitor(id, |monitor| retry(|| monitor.read_once()))
     }
 
-    fn set_input(&self, id: &DisplayId, value: u8) -> Result<(), DdcError> {
-        with_monitor(id, |monitor| {
-            retry(|| {
-                monitor.sleep();
-                monitor
-                    .set_vcp_feature(VCP_INPUT_SOURCE, u16::from(value))
-                    .map_err(translate)
-            })
-        })
+    fn set_input(
+        &self,
+        id: &DisplayId,
+        value: u16,
+        verify: bool,
+    ) -> Result<SwitchOutcome, DdcError> {
+        with_monitor(id, |monitor| monitor.change(value, verify))
+    }
+}
+
+impl InputChannel for Monitor {
+    fn read_once(&mut self) -> Result<u16, DdcError> {
+        self.sleep();
+        self.get_vcp_feature(VCP_INPUT_SOURCE)
+            .map(|value| value.value())
+            .map_err(translate)
+    }
+    fn write_once(&mut self, value: u16) -> Result<(), DdcError> {
+        self.sleep();
+        self.set_vcp_feature(VCP_INPUT_SOURCE, value)
+            .map_err(translate)
     }
 }
 
@@ -163,6 +168,10 @@ mod tests {
 
     #[test]
     fn preserves_checksum_and_timeout_errors() {
+        assert_eq!(
+            translate(Error::Io(0xe000_02c0u32 as i32)),
+            DdcError::NoDevice
+        );
         assert_eq!(
             translate(Error::Ddc(ErrorCode::InvalidChecksum)),
             DdcError::Checksum

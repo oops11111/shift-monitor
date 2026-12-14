@@ -7,16 +7,31 @@ pub enum DdcError {
     Timeout,
     Checksum,
     NoDevice,
+    #[cfg(windows)]
+    Transport {
+        code: u32,
+        description: &'static str,
+    },
     Platform(String),
 }
 
 impl DdcError {
+    pub fn transient(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self, Self::Transport { .. }) {
+            return true;
+        }
+        matches!(self, Self::Timeout | Self::Checksum)
+    }
+
     /// Process exit code used by the CLI.
     pub fn exit_code(&self) -> i32 {
         match self {
             DdcError::NotSupported => 2,
             DdcError::NoDevice => 4,
             DdcError::Timeout => 5,
+            #[cfg(windows)]
+            DdcError::Transport { .. } => 1,
             DdcError::Checksum | DdcError::Platform(_) => 1,
         }
     }
@@ -34,6 +49,8 @@ impl fmt::Display for DdcError {
             DdcError::Timeout => write!(f, "the display did not answer in time"),
             DdcError::Checksum => write!(f, "the display answered with a bad checksum"),
             DdcError::NoDevice => write!(f, "no such display"),
+            #[cfg(windows)]
+            DdcError::Transport { code, description } => write!(f, "{description} (Win32 0x{code:08X})"),
             DdcError::Platform(msg) => write!(f, "{msg}"),
         }
     }
