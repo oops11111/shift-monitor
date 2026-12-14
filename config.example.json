@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "notifications": true,
+  "verify_input": true,
   "aliases": [
     {
       "display": "DEL-1234-5678",

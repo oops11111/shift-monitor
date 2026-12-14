@@ -16,7 +16,7 @@ pub struct Capabilities {
     pub model: Option<String>,
     pub mccs_ver: Option<String>,
     /// VCP feature code -> allowed values (empty when the feature has none listed).
-    pub vcp: BTreeMap<u8, Vec<u8>>,
+    pub vcp: BTreeMap<u8, Vec<u16>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +79,7 @@ impl Capabilities {
     }
 
     /// Values the monitor lists for VCP 0x60 (input source).
-    pub fn input_sources(&self) -> &[u8] {
+    pub fn input_sources(&self) -> &[u16] {
         self.vcp
             .get(&VCP_INPUT_SOURCE)
             .map(|v| v.as_slice())
@@ -115,8 +115,8 @@ fn read_group(chars: &[char], start: usize) -> (String, usize) {
 }
 
 /// Reads a run of hex digits. Returns the parsed value (only when the run is
-/// one or two digits long) and the index after the run.
-fn read_hex(chars: &[char], start: usize) -> Option<(Option<u8>, usize)> {
+/// within the field's width) and the index after the run.
+fn read_hex(chars: &[char], start: usize, width: usize) -> Option<(Option<u16>, usize)> {
     let mut j = start;
     while j < chars.len() && chars[j].is_ascii_hexdigit() {
         j += 1;
@@ -125,15 +125,15 @@ fn read_hex(chars: &[char], start: usize) -> Option<(Option<u8>, usize)> {
         return None;
     }
     let text: String = chars[start..j].iter().collect();
-    let value = if text.len() <= 2 {
-        u8::from_str_radix(&text, 16).ok()
+    let value = if text.len() <= width {
+        u16::from_str_radix(&text, 16).ok()
     } else {
         None
     };
     Some((value, j))
 }
 
-fn parse_vcp(content: &str, out: &mut BTreeMap<u8, Vec<u8>>) {
+fn parse_vcp(content: &str, out: &mut BTreeMap<u8, Vec<u16>>) {
     let c: Vec<char> = content.chars().collect();
     let mut i = 0;
     while i < c.len() {
@@ -142,7 +142,7 @@ fn parse_vcp(content: &str, out: &mut BTreeMap<u8, Vec<u8>>) {
         } else if c[i] == '(' {
             // Orphan group without a feature code: skip it.
             i = read_group(&c, i + 1).1;
-        } else if let Some((code, next)) = read_hex(&c, i) {
+        } else if let Some((code, next)) = read_hex(&c, i, 2) {
             i = next;
             while i < c.len() && c[i].is_whitespace() {
                 i += 1;
@@ -154,7 +154,7 @@ fn parse_vcp(content: &str, out: &mut BTreeMap<u8, Vec<u8>>) {
                 values = parse_hex_list(&inner);
             }
             if let Some(code) = code {
-                out.insert(code, values);
+                out.insert(code as u8, values);
             }
         } else {
             i += 1;
@@ -162,14 +162,14 @@ fn parse_vcp(content: &str, out: &mut BTreeMap<u8, Vec<u8>>) {
     }
 }
 
-fn parse_hex_list(content: &str) -> Vec<u8> {
+fn parse_hex_list(content: &str) -> Vec<u16> {
     let c: Vec<char> = content.chars().collect();
     let mut values = Vec::new();
     let mut i = 0;
     while i < c.len() {
         if c[i] == '(' {
             i = read_group(&c, i + 1).1;
-        } else if let Some((value, next)) = read_hex(&c, i) {
+        } else if let Some((value, next)) = read_hex(&c, i, 4) {
             i = next;
             if let Some(v) = value {
                 values.push(v);
@@ -199,9 +199,16 @@ mod tests {
     }
 
     #[test]
+    fn wide_values_do_not_widen_feature_codes() {
+        let caps = Capabilities::parse("(vcp(60(0F 010F 0F00 FFFF 10000) 0160(12)))").unwrap();
+        assert_eq!(caps.input_sources(), &[15, 271, 3840, 65535]);
+        assert_eq!(caps.vcp.len(), 1);
+    }
+
+    #[test]
     fn feature_without_values() {
         let caps = Capabilities::parse("(vcp(10 12 60))").unwrap();
-        assert_eq!(caps.input_sources(), &[] as &[u8]);
+        assert_eq!(caps.input_sources(), &[] as &[u16]);
         assert!(caps.vcp.contains_key(&0x60));
     }
 

@@ -13,6 +13,7 @@ use crate::ddc::vcp::parse_input;
 pub struct Config {
     pub schema: u32,
     pub notifications: bool,
+    pub verify_input: bool,
     pub aliases: Vec<Alias>,
     pub hotkeys: Vec<Binding>,
 }
@@ -22,6 +23,7 @@ impl Default for Config {
         Self {
             schema: 1,
             notifications: true,
+            verify_input: true,
             aliases: Vec::new(),
             hotkeys: Vec::new(),
         }
@@ -59,7 +61,7 @@ fn validate_display(display: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_input(input: &str) -> Result<u8, String> {
+fn validate_input(input: &str) -> Result<u16, String> {
     parse_input(input).ok_or_else(|| format!("unrecognised input source: {input}"))
 }
 
@@ -117,7 +119,7 @@ impl Config {
         Ok(())
     }
 
-    pub fn alias(&self, display: &str, input: u8) -> Option<&str> {
+    pub fn alias(&self, display: &str, input: u16) -> Option<&str> {
         self.aliases
             .iter()
             .find(|alias| {

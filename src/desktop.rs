@@ -2,12 +2,24 @@
 #[cfg(any(windows, target_os = "macos", test))]
 use crate::config::Binding;
 #[cfg(any(windows, target_os = "macos", test))]
-use crate::ddc::controller::{resolve_display, set_input_verified, DisplayController};
+use crate::ddc::controller::{resolve_display, DisplayController, SwitchOutcome};
 #[cfg(any(windows, target_os = "macos", test))]
 use crate::ddc::vcp;
 
 #[cfg(any(windows, target_os = "macos", test))]
-pub fn apply_binding(ctrl: &dyn DisplayController, binding: &Binding) -> Result<String, String> {
+#[derive(Debug)]
+pub struct Change {
+    pub message: String,
+    pub current: Option<u16>,
+    pub notice: bool,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub fn apply_binding(
+    ctrl: &dyn DisplayController,
+    binding: &Binding,
+    verify: bool,
+) -> Result<Change, String> {
     let displays = ctrl.enumerate().map_err(|e| e.to_string())?;
     let display = resolve_display(&displays, &binding.display)
         .ok_or_else(|| format!("display not found: {}", binding.display))?;
@@ -24,8 +36,18 @@ pub fn apply_binding(ctrl: &dyn DisplayController, binding: &Binding) -> Result<
     } else {
         return Err("action has no input or toggle".into());
     };
-    set_input_verified(ctrl, &display.id, value).map_err(|e| e.to_string())?;
-    Ok(format!("{} → {}", display.name, vcp::describe_input(value)))
+    let outcome = ctrl
+        .set_input(&display.id, value, verify)
+        .map_err(|e| e.to_string())?;
+    Ok(Change {
+        notice: !matches!(outcome, SwitchOutcome::Confirmed),
+        message: format!("{} → {}", display.name, outcome.message(value)),
+        current: match outcome {
+            SwitchOutcome::Confirmed => Some(value),
+            SwitchOutcome::Unconfirmed { last, error: None } => last,
+            _ => None,
+        },
+    })
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -77,9 +99,9 @@ mod tests {
     };
     use std::sync::Mutex;
     struct Mock {
-        current: u8,
+        current: u16,
         fail: bool,
-        written: Mutex<Vec<u8>>,
+        written: Mutex<Vec<u16>>,
     }
     impl DisplayController for Mock {
         fn enumerate(&self) -> Result<Vec<Display>, DdcError> {
@@ -92,7 +114,7 @@ mod tests {
         fn capabilities(&self, _: &DisplayId) -> Result<Capabilities, DdcError> {
             Ok(Capabilities::default())
         }
-        fn get_input(&self, _: &DisplayId) -> Result<u8, DdcError> {
+        fn get_input(&self, _: &DisplayId) -> Result<u16, DdcError> {
             if self.fail {
                 Err(DdcError::Timeout)
             } else {
@@ -105,12 +127,21 @@ mod tests {
                     .unwrap_or(self.current))
             }
         }
-        fn set_input(&self, _: &DisplayId, value: u8) -> Result<(), DdcError> {
+        fn set_input(
+            &self,
+            _: &DisplayId,
+            value: u16,
+            verify: bool,
+        ) -> Result<SwitchOutcome, DdcError> {
             if self.fail {
                 Err(DdcError::NotSupported)
             } else {
                 self.written.lock().unwrap().push(value);
-                Ok(())
+                Ok(if verify {
+                    SwitchOutcome::Confirmed
+                } else {
+                    SwitchOutcome::Sent
+                })
             }
         }
     }
@@ -130,9 +161,26 @@ mod tests {
                 fail: false,
                 written: Mutex::new(Vec::new()),
             };
-            assert!(apply_binding(&mock, &binding()).is_ok());
+            assert!(apply_binding(&mock, &binding(), true).is_ok());
             assert_eq!(*mock.written.lock().unwrap(), [target]);
         }
+    }
+    #[test]
+    fn wide_toggle_and_unverified_requests_keep_distinct_values() {
+        let mock = Mock {
+            current: 0x010f,
+            fail: false,
+            written: Mutex::new(vec![]),
+        };
+        let mut action = binding();
+        action.toggle = Some(["dp1".into(), "0x010F".into()]);
+        let sent = apply_binding(&mock, &action, false).unwrap();
+        assert_eq!(sent.current, None);
+        assert!(sent.notice);
+        assert!(sent.message.contains("without verification"));
+        let confirmed = apply_binding(&mock, &action, true).unwrap();
+        assert_eq!(confirmed.current, Some(0x010f));
+        assert_eq!(*mock.written.lock().unwrap(), [15, 271]);
     }
     #[test]
     fn failure_and_missing_display_never_write() {
@@ -141,18 +189,18 @@ mod tests {
             fail: true,
             written: Mutex::new(Vec::new()),
         };
-        assert!(apply_binding(&mock, &binding())
+        assert!(apply_binding(&mock, &binding(), true)
             .unwrap_err()
             .contains("time"));
         let mut action = binding();
         action.display = "MISSING".into();
-        assert!(apply_binding(&mock, &action)
+        assert!(apply_binding(&mock, &action, true)
             .unwrap_err()
             .contains("not found"));
         action.display = "TEST-1234-5678".into();
         action.toggle = None;
         action.input = Some("hdmi1".into());
-        assert!(apply_binding(&mock, &action).is_err());
+        assert!(apply_binding(&mock, &action, true).is_err());
         assert!(mock.written.lock().unwrap().is_empty());
     }
 

@@ -1,4 +1,4 @@
-//! The platform-neutral controller interface (frozen for v1).
+//! The platform-neutral controller interface.
 
 use super::capabilities::Capabilities;
 use super::error::DdcError;
@@ -18,52 +18,85 @@ pub struct Display {
 pub trait DisplayController: Send {
     fn enumerate(&self) -> Result<Vec<Display>, DdcError>;
     fn capabilities(&self, id: &DisplayId) -> Result<Capabilities, DdcError>;
-    fn get_input(&self, id: &DisplayId) -> Result<u8, DdcError>;
-    fn set_input(&self, id: &DisplayId, value: u8) -> Result<(), DdcError>;
+    fn get_input(&self, id: &DisplayId) -> Result<u16, DdcError>;
+    fn set_input(
+        &self,
+        id: &DisplayId,
+        value: u16,
+        verify: bool,
+    ) -> Result<SwitchOutcome, DdcError>;
 }
 
-/// A successful write only acknowledges sending the request. Confirm the input
-/// separately: displays can silently ignore it or return to the original input.
-pub fn set_input_verified(
-    controller: &dyn DisplayController,
-    id: &DisplayId,
-    value: u8,
-) -> Result<(), DdcError> {
-    set_input_with_wait(controller, id, value, std::thread::sleep)
+/// A write error is returned separately from any outcome after acknowledgement.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SwitchOutcome {
+    Confirmed,
+    Sent,
+    Unconfirmed {
+        last: Option<u16>,
+        error: Option<DdcError>,
+    },
 }
 
-fn set_input_with_wait(
-    controller: &dyn DisplayController,
-    id: &DisplayId,
-    value: u8,
-    mut wait: impl FnMut(std::time::Duration),
-) -> Result<(), DdcError> {
-    controller.set_input(id, value)?;
-    let mut observed = None;
-    let mut read_error = None;
-    for delay in [250, 500, 1000, 1000] {
-        wait(std::time::Duration::from_millis(delay));
-        match controller.get_input(id) {
-            Ok(current) if current == value => return Ok(()),
-            Ok(current) => {
-                observed = Some(current);
-                read_error = None;
+impl SwitchOutcome {
+    pub fn message(&self, target: u16) -> String {
+        match self {
+            Self::Confirmed => super::vcp::describe_input(target),
+            Self::Sent => format!("Input 0x{target:04X} sent without verification"),
+            Self::Unconfirmed { last, error } => {
+                let mut msg = format!("Input 0x{target:04X} sent but unconfirmed / 已发送，未确认");
+                if let Some(last) = last {
+                    msg.push_str(&format!(". Last input: 0x{last:04X}"));
+                }
+                if let Some(error) = error {
+                    msg.push_str(&format!(". Readback: {error}. The input may have changed if the control link disappeared."));
+                }
+                msg
             }
-            Err(error) => read_error = Some(error),
         }
     }
-    let state = observed
-        .map(|current| format!("last reported input is 0x{current:02X}"))
-        .unwrap_or_else(|| "the display could not be read after the request".into());
-    let detail = read_error
-        .map(|error| format!("; readback: {error}"))
-        .unwrap_or_default();
-    Err(DdcError::Platform(format!(
-        "input request 0x{value:02X} was sent but the change is unconfirmed: {state}{detail}. \
-         Check the target cable/device and the monitor's Input Select/Auto Detect settings. \
-         If the control link disappeared, the input may have changed; check the monitor OSD. \
-         / 切源请求已发送，但未确认成功，请检查目标端口信号及显示器菜单"
-    )))
+}
+
+/// One open physical display. Verification must not re-enumerate or call a retrying read.
+pub trait InputChannel {
+    fn read_once(&mut self) -> Result<u16, DdcError>;
+    fn write_once(&mut self, value: u16) -> Result<(), DdcError>;
+
+    fn change(&mut self, value: u16, verify: bool) -> Result<SwitchOutcome, DdcError> {
+        change_with_wait(self, value, verify, std::thread::sleep)
+    }
+}
+
+fn change_with_wait(
+    channel: &mut (impl InputChannel + ?Sized),
+    value: u16,
+    verify: bool,
+    mut wait: impl FnMut(std::time::Duration),
+) -> Result<SwitchOutcome, DdcError> {
+    channel.write_once(value)?;
+    if !verify {
+        return Ok(SwitchOutcome::Sent);
+    }
+    let mut last = None;
+    let mut error = None;
+    for delay in [250, 500, 1000, 1000] {
+        wait(std::time::Duration::from_millis(delay));
+        match channel.read_once() {
+            Ok(current) if current == value => return Ok(SwitchOutcome::Confirmed),
+            Ok(current) => {
+                last = Some(current);
+                error = None;
+            }
+            Err(e) => {
+                let transient = e.transient();
+                error = Some(e);
+                if !transient {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(SwitchOutcome::Unconfirmed { last, error })
 }
 
 /// Finds a display by 1-based index or by id (case-insensitive).
@@ -96,86 +129,91 @@ pub fn unique_id(taken: &[String], base: String) -> String {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
     struct SwitchingMock {
-        replies: std::sync::Mutex<std::collections::VecDeque<Result<u8, DdcError>>>,
+        replies: std::collections::VecDeque<Result<u16, DdcError>>,
         write_error: Option<DdcError>,
-        writes: std::sync::Mutex<Vec<u8>>,
+        writes: Vec<u16>,
     }
 
-    impl DisplayController for SwitchingMock {
-        fn enumerate(&self) -> Result<Vec<Display>, DdcError> {
-            unreachable!()
+    impl InputChannel for SwitchingMock {
+        fn read_once(&mut self) -> Result<u16, DdcError> {
+            self.replies.pop_front().expect("unexpected read")
         }
-        fn capabilities(&self, _: &DisplayId) -> Result<Capabilities, DdcError> {
-            unreachable!()
-        }
-        fn get_input(&self, _: &DisplayId) -> Result<u8, DdcError> {
-            self.replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("bounded readback")
-        }
-        fn set_input(&self, _: &DisplayId, value: u8) -> Result<(), DdcError> {
-            self.writes.lock().unwrap().push(value);
+        fn write_once(&mut self, value: u16) -> Result<(), DdcError> {
+            self.writes.push(value);
             self.write_error.clone().map_or(Ok(()), Err)
         }
     }
 
     #[test]
-    fn input_write_waits_for_confirmation_without_rewriting() {
-        let mock = SwitchingMock {
-            replies: std::sync::Mutex::new([Ok(0x11), Ok(0x0f)].into()),
-            write_error: None,
-            writes: std::sync::Mutex::new(vec![]),
+    fn confirmation_compares_both_bytes_without_rewriting() {
+        let mut mock = SwitchingMock {
+            replies: [Ok(15), Err(DdcError::Checksum), Ok(0x010F)].into(),
+            ..Default::default()
         };
         let mut waits = vec![];
-        assert!(
-            set_input_with_wait(&mock, &DisplayId("test".into()), 0x0f, |d| waits.push(d)).is_ok()
-        );
-        assert_eq!(*mock.writes.lock().unwrap(), [0x0f]);
-        assert_eq!(waits.len(), 2);
-    }
-
-    #[test]
-    fn ignored_input_write_is_not_reported_as_success() {
-        let mock = SwitchingMock {
-            replies: std::sync::Mutex::new([Ok(0x11), Ok(0x11), Ok(0x11), Ok(0x11)].into()),
-            write_error: None,
-            writes: std::sync::Mutex::new(vec![]),
-        };
-        let error =
-            set_input_with_wait(&mock, &DisplayId("test".into()), 0x0f, |_| {}).unwrap_err();
-        assert!(error.to_string().contains("unconfirmed"));
-        assert!(error.to_string().contains("0x11"));
-        assert_eq!(error.exit_code(), 1);
-        assert_eq!(*mock.writes.lock().unwrap(), [0x0f]);
-    }
-
-    #[test]
-    fn losing_control_link_is_reported_as_uncertain() {
-        let mock = SwitchingMock {
-            replies: std::sync::Mutex::new(vec![Err(DdcError::NoDevice); 4].into()),
-            write_error: None,
-            writes: std::sync::Mutex::new(vec![]),
-        };
-        let error =
-            set_input_with_wait(&mock, &DisplayId("test".into()), 0x0f, |_| {}).unwrap_err();
-        assert!(error.to_string().contains("may have changed"));
-        assert_eq!(*mock.writes.lock().unwrap(), [0x0f]);
-    }
-
-    #[test]
-    fn rejected_write_preserves_error_and_never_reads_back() {
-        let mock = SwitchingMock {
-            replies: std::sync::Mutex::new(Default::default()),
-            write_error: Some(DdcError::Timeout),
-            writes: std::sync::Mutex::new(vec![]),
-        };
         assert_eq!(
-            set_input_with_wait(&mock, &DisplayId("test".into()), 0x0f, |_| {}),
-            Err(DdcError::Timeout)
+            change_with_wait(&mut mock, 0x010F, true, |d| waits.push(d.as_millis())),
+            Ok(SwitchOutcome::Confirmed)
         );
+        assert_eq!(mock.writes, [0x010F]);
+        assert_eq!(waits, [250, 500, 1000]);
+    }
+
+    #[test]
+    fn verification_has_a_single_read_budget() {
+        for reply in [Err(DdcError::Timeout), Ok(0x11)] {
+            let mut mock = SwitchingMock {
+                replies: vec![reply.clone(); 4].into(),
+                ..Default::default()
+            };
+            let outcome = change_with_wait(&mut mock, 15, true, |_| {}).unwrap();
+            assert_eq!(
+                outcome,
+                SwitchOutcome::Unconfirmed {
+                    last: reply.clone().ok(),
+                    error: reply.err()
+                }
+            );
+            assert!(mock.replies.is_empty());
+            assert_eq!(mock.writes, [15]);
+        }
+    }
+
+    #[test]
+    fn lost_link_stops_verification_and_preserves_observation() {
+        let mut mock = SwitchingMock {
+            replies: [Ok(0x0111), Err(DdcError::NoDevice)].into(),
+            ..Default::default()
+        };
+        let result = change_with_wait(&mut mock, 15, true, |_| {}).unwrap();
+        assert_eq!(
+            result,
+            SwitchOutcome::Unconfirmed {
+                last: Some(0x0111),
+                error: Some(DdcError::NoDevice)
+            }
+        );
+        assert!(result.message(15).contains("may have changed"));
+        assert!(result.message(15).contains("0x0111"));
+    }
+
+    #[test]
+    fn rejected_writes_and_no_verify_never_poll() {
+        let mut mock = SwitchingMock::default();
+        assert_eq!(
+            change_with_wait(&mut mock, 0x0F00, false, |_| panic!()),
+            Ok(SwitchOutcome::Sent)
+        );
+        mock.write_error = Some(DdcError::Timeout);
+        for verify in [true, false] {
+            assert_eq!(
+                change_with_wait(&mut mock, 15, verify, |_| panic!()),
+                Err(DdcError::Timeout)
+            );
+        }
+        assert_eq!(mock.writes, [0x0F00, 15, 15]);
     }
 
     fn display(index: usize, id: &str) -> Display {

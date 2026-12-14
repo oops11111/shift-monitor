@@ -1,7 +1,7 @@
 //! Explicit unsupported backend for systems other than Windows and macOS.
 
 use crate::ddc::capabilities::Capabilities;
-use crate::ddc::controller::{Display, DisplayController, DisplayId};
+use crate::ddc::controller::{Display, DisplayController, DisplayId, SwitchOutcome};
 use crate::ddc::error::DdcError;
 
 pub struct UnsupportedController;
@@ -22,11 +22,16 @@ impl DisplayController for UnsupportedController {
         not_implemented()
     }
 
-    fn get_input(&self, _id: &DisplayId) -> Result<u8, DdcError> {
+    fn get_input(&self, _id: &DisplayId) -> Result<u16, DdcError> {
         not_implemented()
     }
 
-    fn set_input(&self, _id: &DisplayId, _value: u8) -> Result<(), DdcError> {
+    fn set_input(
+        &self,
+        _id: &DisplayId,
+        _value: u16,
+        _verify: bool,
+    ) -> Result<SwitchOutcome, DdcError> {
         not_implemented()
     }
 }

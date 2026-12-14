@@ -9,7 +9,9 @@ use std::mem;
 use std::ptr::{null, null_mut};
 
 use crate::ddc::capabilities::Capabilities;
-use crate::ddc::controller::{unique_id, Display, DisplayController, DisplayId};
+use crate::ddc::controller::{
+    unique_id, Display, DisplayController, DisplayId, InputChannel, SwitchOutcome,
+};
 use crate::ddc::edid::{fold_hash, Edid};
 use crate::ddc::error::DdcError;
 use crate::ddc::retry;
@@ -154,17 +156,25 @@ fn translate_error(code: u32) -> DdcError {
         0xC026_2580 | 0xC026_2584 => DdcError::NotSupported,
         0xC026_2581 | 0xC026_258C | 0xC026_258D | 0xC026_25D6 | 0xC026_25D7 => DdcError::NoDevice,
         0xC026_258B => DdcError::Checksum,
-        0xC026_2589 => {
-            DdcError::Platform("DDC/CI reply has an invalid command (Win32 0xC0262589)".into())
-        }
-        0xC026_258A => {
-            DdcError::Platform("DDC/CI reply has an invalid length (Win32 0xC026258A)".into())
-        }
+        0xC026_2589 => DdcError::Transport {
+            code,
+            description: "DDC/CI reply has an invalid command",
+        },
+        0xC026_258A => DdcError::Transport {
+            code,
+            description: "DDC/CI reply has an invalid length",
+        },
         0xC026_2585 => {
             DdcError::Platform("DDC/CI reply contains invalid data (Win32 0xC0262585)".into())
         }
-        0xC026_2582 => DdcError::Platform("DDC/CI transmission failed (Win32 0xC0262582)".into()),
-        0xC026_2583 => DdcError::Platform("DDC/CI receive failed (Win32 0xC0262583)".into()),
+        0xC026_2582 => DdcError::Transport {
+            code,
+            description: "DDC/CI transmission failed",
+        },
+        0xC026_2583 => DdcError::Transport {
+            code,
+            description: "DDC/CI receive failed",
+        },
         // ERROR_TIMEOUT
         1460 => DdcError::Timeout,
         _ => DdcError::Platform(format!("Win32 error 0x{code:08X}")),
@@ -324,14 +334,31 @@ fn adapter_device_name(monitor: isize) -> Option<Vec<u16>> {
     Some(name)
 }
 
-/// PnP device id of the `index`-th monitor attached to an adapter output.
-fn monitor_device_id(adapter: &[u16], index: u32) -> Option<String> {
-    let mut dd: DisplayDeviceW = unsafe { mem::zeroed() };
-    dd.cb = mem::size_of::<DisplayDeviceW>() as u32;
-    if unsafe { EnumDisplayDevicesW(adapter.as_ptr(), index, &mut dd, 0) } == 0 {
-        return None;
+/// Only pair devices when active GDI and physical monitor counts agree.
+/// An unmatched adapter falls back to physical descriptions instead of a guessed EDID.
+fn active_ids(devices: impl Iterator<Item = (u32, String)>, count: usize) -> Vec<String> {
+    const DISPLAY_DEVICE_ACTIVE: u32 = 1;
+    let ids: Vec<_> = devices
+        .filter(|(flags, _)| flags & DISPLAY_DEVICE_ACTIVE != 0)
+        .map(|(_, id)| id)
+        .collect();
+    if ids.len() == count {
+        ids
+    } else {
+        Vec::new()
     }
-    Some(wide_to_string(&dd.device_id))
+}
+
+fn monitor_device_ids(adapter: &[u16], count: usize) -> Vec<String> {
+    let devices = (0..).map_while(|index| {
+        let mut dd: DisplayDeviceW = unsafe { mem::zeroed() };
+        dd.cb = mem::size_of::<DisplayDeviceW>() as u32;
+        if unsafe { EnumDisplayDevicesW(adapter.as_ptr(), index, &mut dd, 0) } == 0 {
+            return None;
+        }
+        Some((dd.state_flags, wide_to_string(&dd.device_id)))
+    });
+    active_ids(devices, count)
 }
 
 fn fallback_id(device_id: Option<&str>, index: usize) -> String {
@@ -406,7 +433,9 @@ impl Monitors {
             if unsafe { GetPhysicalMonitorsFromHMONITOR(hmon, count, group.as_mut_ptr()) } == 0 {
                 continue;
             }
-            let adapter = adapter_device_name(hmon);
+            let ids = adapter_device_name(hmon)
+                .map(|adapter| monitor_device_ids(&adapter, group.len()))
+                .unwrap_or_default();
 
             for (j, pm) in group.iter().enumerate() {
                 index += 1;
@@ -414,11 +443,8 @@ impl Monitors {
                 let description_raw = pm.description;
                 let description = wide_to_string(&description_raw);
 
-                let device_id = adapter
-                    .as_ref()
-                    .and_then(|a| monitor_device_id(a, j as u32));
+                let device_id = ids.get(j).map(String::as_str);
                 let edid = device_id
-                    .as_deref()
                     .and_then(edid_bytes_from_registry)
                     .and_then(|bytes| Edid::parse(&bytes));
 
@@ -430,7 +456,7 @@ impl Monitors {
                     .unwrap_or_else(|| "Unknown monitor".to_string());
                 let base_id = match &edid {
                     Some(e) => e.stable_id(),
-                    None => fallback_id(device_id.as_deref(), index),
+                    None => fallback_id(device_id, index),
                 };
                 let taken: Vec<String> =
                     mons.items.iter().map(|i| i.display.id.0.clone()).collect();
@@ -488,40 +514,50 @@ impl DisplayController for WindowsController {
         Capabilities::parse(&text).map_err(|_| DdcError::NotSupported)
     }
 
-    fn get_input(&self, id: &DisplayId) -> Result<u8, DdcError> {
+    fn get_input(&self, id: &DisplayId) -> Result<u16, DdcError> {
         let mons = Monitors::collect()?;
-        let handle = mons.handle_of(id)?;
-        retry(|| {
-            let mut current: u32 = 0;
-            let mut maximum: u32 = 0;
-            let ok = unsafe {
-                GetVCPFeatureAndVCPFeatureReply(
-                    handle,
-                    VCP_INPUT_SOURCE,
-                    null_mut(),
-                    &mut current,
-                    &mut maximum,
-                )
-            };
-            if ok == 0 {
-                Err(last_error())
-            } else {
-                // Some monitors put junk in the high byte.
-                Ok((current & 0xFF) as u8)
-            }
-        })
+        let mut channel = WindowsInput(mons.handle_of(id)?);
+        retry(|| channel.read_once())
     }
 
-    fn set_input(&self, id: &DisplayId, value: u8) -> Result<(), DdcError> {
+    fn set_input(
+        &self,
+        id: &DisplayId,
+        value: u16,
+        verify: bool,
+    ) -> Result<SwitchOutcome, DdcError> {
         let mons = Monitors::collect()?;
-        let handle = mons.handle_of(id)?;
-        retry(|| {
-            if unsafe { SetVCPFeature(handle, VCP_INPUT_SOURCE, u32::from(value)) } == 0 {
-                Err(last_error())
-            } else {
-                Ok(())
-            }
-        })
+        WindowsInput(mons.handle_of(id)?).change(value, verify)
+    }
+}
+
+// The owning Monitors stays in scope through all verification reads.
+struct WindowsInput(isize);
+
+impl InputChannel for WindowsInput {
+    fn read_once(&mut self) -> Result<u16, DdcError> {
+        let mut current = 0;
+        let ok = unsafe {
+            GetVCPFeatureAndVCPFeatureReply(
+                self.0,
+                VCP_INPUT_SOURCE,
+                null_mut(),
+                &mut current,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        u16::try_from(current)
+            .map_err(|_| DdcError::Platform(format!("Invalid VCP 0x60 reply: 0x{current:08X}")))
+    }
+    fn write_once(&mut self, value: u16) -> Result<(), DdcError> {
+        if unsafe { SetVCPFeature(self.0, VCP_INPUT_SOURCE, u32::from(value)) } == 0 {
+            Err(last_error())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -530,10 +566,27 @@ mod error_tests {
     use super::*;
 
     #[test]
+    fn filters_stale_devices_before_pairing_physical_handles() {
+        let rows = || {
+            [(0, "stale"), (3, "first"), (2, "off"), (1, "second")]
+                .into_iter()
+                .map(|(flag, name)| (flag, name.to_string()))
+        };
+        assert_eq!(active_ids(rows(), 2), ["first", "second"]);
+        assert!(active_ids(rows(), 1).is_empty());
+        assert!(active_ids(rows(), 3).is_empty());
+    }
+
+    #[test]
     fn protocol_errors_are_not_misreported_as_unsupported() {
-        assert!(
-            matches!(translate_error(0xC026_2589), DdcError::Platform(message) if message.contains("0xC0262589"))
-        );
+        for code in [0xC026_2582, 0xC026_2583, 0xC026_2589, 0xC026_258A] {
+            let err = translate_error(code);
+            assert!(err.transient());
+            assert!(err.to_string().contains(&format!("0x{code:08X}")));
+        }
+        for code in [0xC026_2584, 0xC026_2585, 0xC026_258D, 0xC026_2501] {
+            assert!(!translate_error(code).transient());
+        }
         assert_eq!(translate_error(0xC026_258B), DdcError::Checksum);
         assert_eq!(translate_error(0xC026_258D), DdcError::NoDevice);
         assert_eq!(translate_error(0xC026_2584), DdcError::NotSupported);
