@@ -251,7 +251,7 @@ fn run_resident(
                     if notifications {
                         let message = match &result {
                             Ok(m) => m.clone(),
-                            Err(e) => format!("Switch failed: {e}"),
+                            Err(e) => format!("Input change: {e}"),
                         };
                         if let Err(e) = notify_rust::Notification::new()
                             .summary("Shift Monitor")

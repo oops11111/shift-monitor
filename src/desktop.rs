@@ -2,7 +2,7 @@
 #[cfg(any(windows, target_os = "macos", test))]
 use crate::config::Binding;
 #[cfg(any(windows, target_os = "macos", test))]
-use crate::ddc::controller::{resolve_display, DisplayController};
+use crate::ddc::controller::{resolve_display, set_input_verified, DisplayController};
 #[cfg(any(windows, target_os = "macos", test))]
 use crate::ddc::vcp;
 
@@ -24,8 +24,7 @@ pub fn apply_binding(ctrl: &dyn DisplayController, binding: &Binding) -> Result<
     } else {
         return Err("action has no input or toggle".into());
     };
-    ctrl.set_input(&display.id, value)
-        .map_err(|e| e.to_string())?;
+    set_input_verified(ctrl, &display.id, value).map_err(|e| e.to_string())?;
     Ok(format!("{} → {}", display.name, vcp::describe_input(value)))
 }
 
@@ -97,7 +96,13 @@ mod tests {
             if self.fail {
                 Err(DdcError::Timeout)
             } else {
-                Ok(self.current)
+                Ok(self
+                    .written
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .copied()
+                    .unwrap_or(self.current))
             }
         }
         fn set_input(&self, _: &DisplayId, value: u8) -> Result<(), DdcError> {

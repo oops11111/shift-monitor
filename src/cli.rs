@@ -1,6 +1,6 @@
 //! Command-line interface (std-only argument parsing).
 
-use crate::ddc::controller::{resolve_display, DisplayController, DisplayId};
+use crate::ddc::controller::{resolve_display, set_input_verified, DisplayController, DisplayId};
 use crate::ddc::error::DdcError;
 use crate::ddc::vcp::{self, describe_input, format_value, input_name};
 use crate::platform;
@@ -209,14 +209,14 @@ fn execute(ctrl: &dyn DisplayController, command: Command) -> Result<(), Failure
         }
         Command::Input { display, value } => {
             let id = find(ctrl, &display)?;
-            ctrl.set_input(&id, value)?;
+            set_input_verified(ctrl, &id, value)?;
             Ok(())
         }
         Command::Toggle { display, a, b } => {
             let id = find(ctrl, &display)?;
             let current = ctrl.get_input(&id)?;
             let target = if current == a { b } else { a };
-            ctrl.set_input(&id, target)?;
+            set_input_verified(ctrl, &id, target)?;
             Ok(())
         }
         Command::Help | Command::Version => Ok(()),

@@ -34,6 +34,8 @@ shift-monitor --autostart disable
 
 Exit codes: 0 ok, 1 internal error, 2 DDC/CI unsupported, 3 bad arguments, 4 display not found, 5 timeout.
 
+The app reads the input back before reporting success. If the display reports another input or communication stops after an acknowledged write, the command returns exit 1 with an unconfirmed-change message. Check the monitor's on-screen menu before retrying, since a real switch can interrupt the control connection. The backend can retry transport errors. Once a write is acknowledged, verification only reads the display.
+
 If a monitor does not respond, check that DDC/CI is enabled in its OSD menu and that the cable/dock passes DDC through (DisplayLink docks usually do not).
 
 ## Desktop and configuration / 桌面与配置
@@ -57,7 +59,16 @@ Autostart is off by default and changes only through `--autostart enable` / `dis
 
 macOS uses private Apple CoreDisplay/IOAVService interfaces, so compatibility can change with macOS releases and connection type. Only active external displays with an accessible DDC service are enumerated; built-in panels and mirrored secondary displays may be absent. Intel and ARM builds in CI do not establish real-device compatibility. See [DEVELOPMENT.md](DEVELOPMENT.md) for acceptance gates and recorded evidence, and [vendor/ddc-macos/PATCHES.md](vendor/ddc-macos/PATCHES.md) for transport fixes and attribution.
 
-The local Windows test monitor (`S19B150`) enumerates successfully but reports DDC/CI unsupported for input reads. Actual switching cannot be verified on that device until the monitor/link exposes DDC/CI.
+On Windows, `S19B150` reported input reads as unsupported. On `VX2758-2K-PRO-6`, reading HDMI-1 worked but Windows acknowledged input changes that the monitor did not confirm.
+
+To check an input from a second Windows PC, build [ReadInput.cs](scripts/ReadInput.cs) in PowerShell from the repository root. Only the resulting `ReadInput.exe` needs to travel to the second PC.
+
+```powershell
+New-Item -ItemType Directory -Force target | Out-Null
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /r:System.Management.dll /out:target\ReadInput.exe scripts\ReadInput.cs
+```
+
+Select the second PC using the monitor buttons. Once its desktop is visible, double-click the probe on that PC. It reads VCP `0x60` three times per display, shows the advertised input codes, and saves `input-*.txt` beside the executable if writable. It sends no settings changes. Windows connector details appear separately, since the order of Windows connections can differ from the DDC display order. Read the current code from the relevant monitor's VCP lines.
 
 `cargo test` includes native menu and event-loop lifecycle acceptance on Windows/macOS using a mock display controller; it does not send monitor input commands. For real macOS device evidence use [the macOS acceptance checklist](docs/MACOS-ACCEPTANCE.md) and `bash scripts/macos-acceptance.sh`. It is read-only by default. On Windows, `scripts/windows-autostart-acceptance.ps1` is an explicit opt-in registration test: it temporarily changes only this app's current-user Run value, launches the validated command and restores the original value. It checks that machine-wide entries and Windows Startup Apps overrides remain unchanged. Neither automated test proves a physical mouse click, notification visibility, actual sign-in launch or hardware input switching.
 

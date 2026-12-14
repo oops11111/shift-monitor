@@ -68,5 +68,20 @@ The user requested completing the remaining work and confirmed that only Windows
 - [x] Four-platform native CI after adding the acceptance harness and OS hotkey tests: [run 48952673644](https://github.com/oops11111/shift-monitor/actions/runs/48952673644), commit `53209e3`. Windows, ARM macOS, Intel macOS and Linux formatting, strict Clippy, tests and release builds passed. Linux explicitly skips native desktop acceptance.
 - [ ] Physical Windows tray clicks, shortcut press and visible notification: isolated resident process offered to the user for manual verification; pending results.
 - [ ] Actual Windows sign-in/reboot launch. Registration and its command were tested; no sign-out/reboot performed.
-- [ ] Actual display input switching on a DDC/CI-capable monitor with a known return path. Current monitor reports unsupported; no speculative switching performed.
+- [ ] Actual display input switching on a DDC/CI-capable monitor with a known return path. See the VX2758 investigation below.
 - [ ] Intel and Apple Silicon macOS real monitor, menu bar, hotkey, notification and autostart acceptance. Blocked by unavailable Mac hardware, not satisfied by CI or mock tests.
+
+## VX2758 input-switch investigation — 2026-12-14
+
+- EDID name `VX2758-2K-PRO`. Raw capabilities identify `VX2758-2K-PRO-6` and advertise `60(11 12 0F)`.
+- Reading input succeeds (`0x11`, HDMI-1). Both HDMI-2 (`0x12`) and DP (`0x0F`) writes return success from Windows but subsequent reads still return HDMI-1.
+- User confirms physical OSD input selection works and DDC/CI is enabled; Auto Detect was then disabled. The normal Windows path still did not confirm DP switching.
+- Normal desktop permissions reproduce the result. An independent C# P/Invoke probe also reproduces it while the tray process is stopped and one physical handle is kept open, reducing suspicion of the Rust wrapper and tray concurrency.
+- A further independent write with no DDC traffic for 8 seconds afterward still reads back HDMI-1; simply delaying readback did not resolve it. The tray process was restored afterward.
+- NVIDIA's public I2C path was separately mapped to the active GDI display/GPU/output and validated with raw DDC reply checksum. A standard DP packet (`51 84 03 60 00 0F D7`) returned NVAPI success, but readback remained HDMI-1. No production NVIDIA fallback was added because this experiment did not fix switching.
+- During the user's physical DP/HDMI round trip, the read-only NVIDIA log recorded a period of DDC null replies (`6E 80 BE`) and some invalid input replies, followed by valid HDMI-1 replies again. No valid DP current-value reply was captured from the HDMI path; this does not establish a different DP input code. The watcher was stopped and the tray restored after the user reported completion.
+- NVIDIA reports only output mask `0x200` connected/active on this GPU. Windows reports HDMI. The read-only [Windows probe](scripts/ReadInput.cs) confirmed HDMI and three raw `0x0011` replies on this PC. The DP-connected Windows 11 PC still needs to supply a reading with DP selected.
+- Some independent readbacks return `0xC0262589` (`ERROR_GRAPHICS_DDCCI_INVALID_MESSAGE_COMMAND`). This establishes a protocol reply problem, not its underlying cause. The connection/driver/firmware path remains under investigation.
+- Local fix: CLI and desktop writes now wait for input readback before reporting success. Missing readback is reported as unconfirmed, since switching can itself break the control connection. Commands are not repeatedly rewritten to force a switch.
+- Local fix: Windows errors retain their actual classification and protocol codes instead of classifying the whole graphics-error range as unsupported.
+- Strict Clippy and regression tests cover ignored writes, delayed confirmation, lost control links, rejected writes and native error classification. Actual DP switching remains unresolved; no undocumented VCP values or unrelated monitor settings were written.
