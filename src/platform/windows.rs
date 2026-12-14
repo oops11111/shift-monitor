@@ -145,9 +145,26 @@ fn wide_to_string(w: &[u16]) -> String {
 
 fn last_error() -> DdcError {
     let code = unsafe { GetLastError() };
+    translate_error(code)
+}
+
+fn translate_error(code: u32) -> DdcError {
     match code {
-        // ERROR_GRAPHICS_* range used for I2C / DDC/CI failures.
-        0xC026_2500..=0xC026_26FF => DdcError::NotSupported,
+        // Only explicit unsupported errors mean the feature is unavailable.
+        0xC026_2580 | 0xC026_2584 => DdcError::NotSupported,
+        0xC026_2581 | 0xC026_258C | 0xC026_258D | 0xC026_25D6 | 0xC026_25D7 => DdcError::NoDevice,
+        0xC026_258B => DdcError::Checksum,
+        0xC026_2589 => {
+            DdcError::Platform("DDC/CI reply has an invalid command (Win32 0xC0262589)".into())
+        }
+        0xC026_258A => {
+            DdcError::Platform("DDC/CI reply has an invalid length (Win32 0xC026258A)".into())
+        }
+        0xC026_2585 => {
+            DdcError::Platform("DDC/CI reply contains invalid data (Win32 0xC0262585)".into())
+        }
+        0xC026_2582 => DdcError::Platform("DDC/CI transmission failed (Win32 0xC0262582)".into()),
+        0xC026_2583 => DdcError::Platform("DDC/CI receive failed (Win32 0xC0262583)".into()),
         // ERROR_TIMEOUT
         1460 => DdcError::Timeout,
         _ => DdcError::Platform(format!("Win32 error 0x{code:08X}")),
@@ -505,5 +522,25 @@ impl DisplayController for WindowsController {
                 Ok(())
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn protocol_errors_are_not_misreported_as_unsupported() {
+        assert!(
+            matches!(translate_error(0xC026_2589), DdcError::Platform(message) if message.contains("0xC0262589"))
+        );
+        assert_eq!(translate_error(0xC026_258B), DdcError::Checksum);
+        assert_eq!(translate_error(0xC026_258D), DdcError::NoDevice);
+        assert_eq!(translate_error(0xC026_2584), DdcError::NotSupported);
+        assert_eq!(translate_error(1460), DdcError::Timeout);
+        assert!(matches!(
+            translate_error(0xC026_2501),
+            DdcError::Platform(_)
+        ));
     }
 }

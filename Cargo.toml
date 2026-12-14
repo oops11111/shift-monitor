@@ -2,7 +2,7 @@
 name = "shift-monitor"
 version = "0.1.0"
 edition = "2021"
-description = "Switch monitor input sources over DDC/CI from the command line (tray UI and hotkeys planned)"
+description = "Switch monitor inputs over DDC/CI with a CLI, tray menu and global hotkeys"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["ddc", "monitor", "input-source", "vcp", "mccs"]
@@ -12,8 +12,12 @@ categories = ["command-line-utilities", "hardware-support"]
 name = "shift-monitor"
 path = "src/main.rs"
 
-# No external dependencies on purpose: Windows APIs are declared by hand in
-# src/platform/windows.rs, and the CLI parser is std-only.
+[[test]]
+name = "native_acceptance"
+path = "tests/native_acceptance.rs"
+harness = false
+
+# Native desktop dependencies are restricted to Windows and macOS.
 
 [profile.release]
 opt-level = "z"
@@ -21,3 +25,23 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[dependencies]
+dirs = "7.0.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+global-hotkey = "0.10"
+notify-rust = "4"
+tao = "0.38"
+tray-icon = "0.28"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+auto-launch = "0.6"
+ddc-macos = { path = "vendor/ddc-macos" }
+ddc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6.1"

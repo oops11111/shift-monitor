@@ -1,4 +1,4 @@
-//! Placeholder backend for platforms that are not implemented yet (macOS: M3).
+//! Explicit unsupported backend for systems other than Windows and macOS.
 
 use crate::ddc::capabilities::Capabilities;
 use crate::ddc::controller::{Display, DisplayController, DisplayId};
@@ -8,7 +8,8 @@ pub struct UnsupportedController;
 
 fn not_implemented<T>() -> Result<T, DdcError> {
     Err(DdcError::Platform(
-        "this platform is not implemented yet (Windows only for now)".to_string(),
+        "display control is available on Windows and macOS; this platform is not implemented"
+            .to_string(),
     ))
 }
 

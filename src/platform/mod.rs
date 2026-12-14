@@ -1,9 +1,11 @@
-//! Platform backends. Only this module tree may contain `cfg(target_os)` code
-//! and `unsafe` FFI.
+//! Display-control platform backends. Native integrations and unsafe FFI stay
+//! behind platform boundaries; desktop UI modules also select native targets.
 
 use crate::ddc::controller::DisplayController;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(windows)]
 mod windows;
@@ -13,7 +15,12 @@ pub fn make_controller() -> Box<dyn DisplayController> {
     Box::new(windows::WindowsController)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn make_controller() -> Box<dyn DisplayController> {
+    Box::new(macos::MacosController)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn make_controller() -> Box<dyn DisplayController> {
     Box::new(unsupported::UnsupportedController)
 }

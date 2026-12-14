@@ -1,9 +1,9 @@
-// Many items are only used by later milestones (tray, hotkeys, other platforms).
-// Remove this once M4/M5 land.
-#![allow(dead_code)]
-
 mod cli;
+mod config;
+// Unsupported targets retain the shared core without a native controller.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod ddc;
+mod desktop;
 mod platform;
 
 fn main() {
